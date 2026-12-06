@@ -1,0 +1,77 @@
+/* ==================== 响应式断点 ==================== */
+@media (max-width: 1180px) {
+  .topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .segmented-btn {
+    padding: 0 9px;
+    font-size: 12.5px;
+    gap: 5px;
+  }
+
+  .topbar-right {
+    gap: 6px;
+  }
+
+  .topbar-right .btn-sm {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .status-pill {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .project-chip {
+    max-width: 150px;
+  }
+
+  .history-split {
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 14px;
+  }
+}
+
+@media (max-width: 860px) {
+  .brand-name {
+    display: none;
+  }
+
+  .welcome-grid,
+  .history-split,
+  .history-bottom-grid,
+  .archived-detail-grid,
+  .compare-split,
+  .checkouts-grid,
+  .restore-mode-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .stats-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .version-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    max-height: 260px;
+  }
+}
+
+@media (max-width: 720px) {
+  .view-page,
+  .view-welcome {
+    padding: 16px 14px 44px;
+  }
+
+  .form-row-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .topbar-right .btn-accent-subtle span {
+    display: none;
+  }
+}

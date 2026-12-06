@@ -1,0 +1,7 @@
+include src/ModelLedgerLauncher.cs src/build_launcher.ps1
+include docs/Feather-LICENSE.txt docs/第三方许可.md docs/通用状态机契约.md docs/Agent命令说明.md
+recursive-include 测试 *.py
+include 数据/public/README.md
+recursive-include 数据/public *.3dm *.sha256
+global-exclude *.py[cod]
+global-exclude __pycache__

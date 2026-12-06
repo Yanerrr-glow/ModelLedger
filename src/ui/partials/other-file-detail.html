@@ -1,0 +1,84 @@
+          <!-- === Case E：图片文件详情 === -->
+          <div id="detailImageFile" class="detail-case hidden">
+            <section class="card image-detail-card">
+              <div class="file-viewer-header">
+                <div class="file-viewer-title-group">
+                  <svg class="icon icon-sm text-muted"><use href="#icon-image" /></svg>
+                  <h2 id="imgFileName">—</h2>
+                  <span id="imgFileMeta" class="file-viewer-meta tabular-nums">—</span>
+                </div>
+                <div class="file-viewer-actions">
+                  <span id="imgCounterPill" class="count-pill tabular-nums hidden">1 / 1</span>
+                  <button type="button" id="imgPrevBtn" class="btn btn-secondary btn-sm">
+                    <svg class="icon icon-xs"><use href="#icon-arrow-left" /></svg>
+                    <span>上一张</span>
+                  </button>
+                  <button type="button" id="imgNextBtn" class="btn btn-secondary btn-sm">
+                    <span>下一张</span>
+                    <svg class="icon icon-xs"><use href="#icon-arrow-right" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="imgViewerStage" class="image-viewer-stage" title="点击全屏查看">
+                <img id="imgViewerEl" src="" alt="" />
+              </div>
+            </section>
+          </div>
+
+          <!-- === Case F：文本 / Markdown 文件详情 === -->
+          <div id="detailTextFile" class="detail-case hidden">
+            <section class="card text-detail-card">
+              <div class="file-viewer-header">
+                <div class="file-viewer-title-group">
+                  <svg class="icon icon-sm text-muted"><use href="#icon-file-text" /></svg>
+                  <h2 id="txtFileName">—</h2>
+                  <span id="txtFileMeta" class="file-viewer-meta tabular-nums">—</span>
+                </div>
+                <div class="file-viewer-actions">
+                  <div id="txtMdToggle" class="filter-toggle hidden">
+                    <button type="button" id="txtModeRenderedBtn" class="filter-btn active">渲染预览</button>
+                    <button type="button" id="txtModeRawBtn" class="filter-btn">源码文本</button>
+                  </div>
+                  <button type="button" id="txtCopyBtn" class="btn btn-secondary btn-sm">
+                    <svg class="icon icon-xs"><use href="#icon-copy" /></svg>
+                    <span>复制内容</span>
+                  </button>
+                </div>
+              </div>
+              <div id="txtTruncatedBanner" class="banner banner-amber hidden">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div class="banner-text">文件内容较长，当前仅展示前段预览内容。</div>
+              </div>
+              <article id="txtRenderedBody" class="markdown-body hidden"></article>
+              <pre id="txtRawBody" class="code-viewer hidden"></pre>
+            </section>
+          </div>
+
+          <!-- === Case G：其他通用文件详情 === -->
+          <div id="detailGenericFile" class="detail-case hidden">
+            <section class="card notice-detail-card">
+              <div class="onboarding-head">
+                <div class="model-icon-box">
+                  <svg class="icon"><use href="#icon-file" /></svg>
+                </div>
+                <div>
+                  <div class="model-title-row">
+                    <h2 id="gfFileName">—</h2>
+                    <span id="gfExtPill" class="mini-pill neutral">—</span>
+                  </div>
+                  <p id="gfFileMeta" class="card-subtitle tabular-nums">—</p>
+                </div>
+              </div>
+              <div class="kv-grid">
+                <div class="kv-card"><span class="kv-label">相对路径</span><span id="gfRelPath" class="kv-value">—</span></div>
+                <div class="kv-card"><span class="kv-label">文件大小</span><span id="gfSize" class="kv-value tabular-nums">—</span></div>
+                <div class="kv-card"><span class="kv-label">最后修改</span><span id="gfMtime" class="kv-value tabular-nums">—</span></div>
+              </div>
+              <div class="banner banner-neutral">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div class="banner-text">
+                  当前文件已纳入项目目录统一管理与阶段归档；非 Rhino 格式暂仅支持文件整理，待接入对应软件适配器后即可开启版本与图层级能力。
+                </div>
+              </div>
+            </section>
+          </div>

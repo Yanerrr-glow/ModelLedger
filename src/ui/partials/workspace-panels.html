@@ -1,0 +1,48 @@
+    <!-- ==================== 视图 2：阶段归档（Milestones / Releases） ==================== -->
+    <section id="viewMilestones" class="view-page hidden">
+      <div class="page-container">
+        <div class="page-header-bar">
+          <div>
+            <h2>阶段归档</h2>
+            <p class="card-subtitle">以真实只读文件夹封存每个重要设计阶段，当前工作分区保持不变，直接继续下一阶段推进</p>
+          </div>
+          <div class="page-header-actions">
+            <button type="button" id="refreshMilestonesBtn" class="icon-btn" title="刷新阶段归档">
+              <svg class="icon icon-sm"><use href="#icon-refresh" /></svg>
+            </button>
+            <button type="button" id="milestonesCreateBtn" class="btn btn-primary btn-sm">
+              <svg class="icon icon-xs"><use href="#icon-archive" /></svg>
+              <span>创建阶段归档</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="milestonesList" class="milestones-timeline"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 视图 3：全项目协作签出 ==================== -->
+    <section id="viewCheckouts" class="view-page hidden">
+      <div class="page-container">
+        <div class="page-header-bar">
+          <div>
+            <h2>全项目协作签出</h2>
+            <p class="card-subtitle">查看项目内所有模型的活跃签出及其编辑范围。</p>
+          </div>
+          <div class="page-header-actions">
+            <button type="button" id="refreshAllCheckoutsBtn" class="icon-btn" title="刷新签出列表">
+              <svg class="icon icon-sm"><use href="#icon-refresh" /></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="allCheckoutsOfflineBanner" class="banner banner-amber hidden">
+          <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+          <div class="banner-text">
+            Rhino 当前未运行。打开副本、扩展范围和签入均需要连接 Rhino 8。仍可查看或撤销签出。
+          </div>
+        </div>
+
+        <div id="allCheckoutsList" class="checkout-list"></div>
+      </div>
+    </section>

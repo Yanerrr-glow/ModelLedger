@@ -1,0 +1,114 @@
+    <!-- ==================== 视图 0：欢迎与项目启动台 ==================== -->
+    <section id="viewWelcome" class="view-welcome">
+      <div class="welcome-container">
+        <div class="welcome-hero">
+          <div class="welcome-hero-text">
+            <h1>3D 设计项目工作空间</h1>
+            <p>把模型、参数化脚本、渲染图与说明文档放进同一个清晰的项目目录：随时提交版本快照、按图层或参数安全回溯，一键创建阶段归档。</p>
+          </div>
+          <button type="button" id="backToWorkspaceBtn" class="btn btn-secondary hidden">
+            <span>返回当前项目</span>
+            <svg class="icon icon-xs"><use href="#icon-arrow-right" /></svg>
+          </button>
+        </div>
+
+        <div id="welcomeOfflineNotice" class="banner banner-neutral hidden">
+          <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+          <div class="banner-text">
+            <strong>当前为离线预览模式</strong> — 你可以直接初始化或打开项目文件夹，浏览目录、图片、文本与历史模型缩略图，并离线使用 Grasshopper 脚本版本管理与参数恢复；开启 Rhino 8 后即可对 .3dm 模型提交版本与局部恢复。
+          </div>
+        </div>
+
+        <div class="welcome-grid">
+          <!-- 左栏：最近打开的项目 & 打开已有项目文件夹 -->
+          <div class="welcome-col">
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2>最近打开的项目</h2>
+                  <p class="card-subtitle">一键回到上次工作目录，Rhino 离线亦可直接浏览</p>
+                </div>
+                <button type="button" id="refreshRecentBtn" class="icon-btn" title="刷新最近项目">
+                  <svg class="icon icon-sm"><use href="#icon-refresh" /></svg>
+                </button>
+              </div>
+              <div id="recentWorkspacesList" class="recent-list">
+                <div class="empty-block">
+                  <p class="empty-title">暂无最近打开的项目</p>
+                  <p class="empty-desc">在右侧初始化一个新的项目文件夹，或在下方打开已有项目。</p>
+                </div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2>打开已有项目文件夹</h2>
+                  <p class="card-subtitle">选择已初始化过 ModelLedger 的本地项目根目录</p>
+                </div>
+              </div>
+              <form id="openWsForm" class="stack-form">
+                <div class="input-inline">
+                  <input type="text" id="openWsPathInput" class="input" placeholder="例如：C:\Projects\Demo" required />
+                  <button type="button" id="pickOpenWsBtn" class="btn btn-secondary btn-sm" title="选择文件夹">
+                    <svg class="icon icon-xs"><use href="#icon-folder" /></svg>
+                    <span>浏览</span>
+                  </button>
+                  <button type="submit" id="openWsSubmitBtn" class="btn btn-primary btn-sm">打开</button>
+                </div>
+              </form>
+            </section>
+          </div>
+
+          <!-- 右栏：初始化项目文件夹 -->
+          <div class="welcome-col">
+            <section class="card card-elevated">
+              <div class="card-header">
+                <div>
+                  <h2>初始化项目文件夹</h2>
+                  <p class="card-subtitle">把任意本地文件夹设为 ModelLedger 项目空间，不改变现有文件</p>
+                </div>
+              </div>
+
+              <form id="initWsForm" class="stack-form">
+                <div class="form-field">
+                  <label for="initWsNameInput" class="field-label">项目名称 <span class="label-optional">可选，留空使用文件夹名</span></label>
+                  <input type="text" id="initWsNameInput" class="input" placeholder="例如：展馆方案" />
+                </div>
+
+                <div class="form-field">
+                  <label for="initWsRootInput" class="field-label">项目根目录路径</label>
+                  <div class="input-inline">
+                    <input type="text" id="initWsRootInput" class="input" placeholder="选择已有文件夹，或输入新文件夹路径" required />
+                    <button type="button" id="pickInitWsRootBtn" class="btn btn-secondary btn-sm">
+                      <svg class="icon icon-xs"><use href="#icon-folder" /></svg>
+                      <span>浏览</span>
+                    </button>
+                  </div>
+                  <p class="field-hint">目录不存在时将自动创建；隐藏配置存放在项目内部，绝不污染工作文件。</p>
+                </div>
+
+                <div class="zone-option-box">
+                  <label class="checkbox-card-label">
+                    <input type="checkbox" id="initWsCreateZones" checked />
+                    <div class="checkbox-card-text">
+                      <strong>自动创建标准工作分区（模型 / 脚本 / 图片 / 文本）</strong>
+                      <span>「模型」分区内的 .3dm 与「脚本」分区内的 .gh / .ghx 会自动识别为可版本管理文件；目录内已有的其他文件夹（如「案例分析」）将完整保留不受影响。</span>
+                    </div>
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" id="initWsSubmitBtn" class="btn btn-primary btn-full">
+                    <svg class="icon icon-sm"><use href="#icon-plus" /></svg>
+                    <span>初始化并进入项目</span>
+                  </button>
+                  <p class="field-hint center-hint">Rhino 未运行时也可直接初始化并整理项目目录。</p>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+

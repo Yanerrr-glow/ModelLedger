@@ -1,0 +1,507 @@
+          <!-- === Case S1：已纳入版本管理的 Grasshopper 脚本 (.gh / .ghx) === -->
+          <div id="detailTrackedScript" class="detail-case hidden">
+            <!-- 脚本顶部信息条 -->
+            <section class="card model-header-card">
+              <div class="model-header-left">
+                <div class="model-icon-box model-icon-script">
+                  <svg class="icon"><use href="#icon-script" /></svg>
+                </div>
+                <div class="model-header-info">
+                  <div class="model-title-row">
+                    <h2 id="tsFileName">—</h2>
+                    <span id="tsFormatPill" class="mini-pill teal">.GH</span>
+                    <span id="tsHeadBadge" class="ver-badge">HEAD v1</span>
+                    <span id="tsDirtyPill" class="mini-pill ok">与最新版一致</span>
+                  </div>
+                  <div id="tsMetaSub" class="model-meta-sub tabular-nums">—</div>
+                </div>
+              </div>
+              <div class="model-header-actions">
+                <button type="button" id="tsOpenGhBtn" class="btn btn-secondary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Grasshopper 中打开</span>
+                </button>
+                <button type="button" id="tsRecordBtn" class="btn btn-primary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-plus" /></svg>
+                  <span>提交版本</span>
+                </button>
+              </div>
+            </section>
+
+            <!-- 待确认脚本恢复横幅 -->
+            <section id="tsPendingRestoreSection" class="pending-restore-stack hidden"></section>
+
+            <!-- 脚本内 2 个子标签（100% 离线可用） -->
+            <div class="model-subtabs-bar">
+              <div class="subbar-tabs" role="tablist">
+                <button type="button" class="subtab-btn active" data-script-subtab="history" role="tab" aria-selected="true">
+                  <svg class="icon icon-sm"><use href="#icon-eye" /></svg>
+                  <span>预览、参数与版本历史</span>
+                </button>
+                <button type="button" class="subtab-btn" data-script-subtab="compare" role="tab" aria-selected="false">
+                  <svg class="icon icon-sm"><use href="#icon-compare" /></svg>
+                  <span>参数与电池对比 / 局部恢复</span>
+                </button>
+              </div>
+              <span class="mini-pill teal">离线完全可用</span>
+            </div>
+
+            <!-- 脚本子标签 1：预览、参数与版本历史 -->
+            <div id="tsPaneHistory" class="model-subpane">
+              <div class="history-split">
+                <!-- 左窄栏：版本列表 -->
+                <aside class="card history-sidebar-card">
+                  <div class="card-header compact">
+                    <h3>版本历史</h3>
+                    <span id="tsVersionCountPill" class="count-pill tabular-nums">0 版</span>
+                  </div>
+                  <div id="tsVersionList" class="version-list"></div>
+                </aside>
+
+                <!-- 右主栏：画布拓扑预览 + KPI 概览 + 核心参数快照 -->
+                <div class="history-main-col">
+                  <section class="card preview-hero-card">
+                    <div id="tsLargePreviewStage" class="preview-stage preview-stage-svg" title="点击查看大图">
+                      <div class="preview-placeholder">
+                        <svg class="icon icon-lg"><use href="#icon-script" /></svg>
+                        <span>暂无画布拓扑预览图</span>
+                      </div>
+                    </div>
+                    <div class="preview-caption-bar">
+                      <div class="preview-caption-left">
+                        <div class="preview-title-row">
+                          <span id="tsPreviewVerId" class="ver-badge">v1</span>
+                          <span id="tsPreviewHeadTag" class="mini-pill ok hidden">当前版本</span>
+                          <h3 id="tsPreviewMessage" class="preview-ver-title">—</h3>
+                        </div>
+                        <p id="tsPreviewMetaLine" class="preview-ver-sub">—</p>
+                      </div>
+                      <div class="preview-action-group">
+                        <button type="button" id="tsUseAsRestoreSourceBtn" class="btn btn-secondary btn-sm">
+                          <svg class="icon icon-xs"><use href="#icon-restore" /></svg>
+                          <span>从此版本恢复</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section class="card">
+                    <div class="card-header compact">
+                      <div>
+                        <h3>画布概览</h3>
+                        <p class="card-subtitle">离线解析的电池、分组、参数与连线统计</p>
+                      </div>
+                    </div>
+                    <div id="tsStatsGrid" class="stats-grid stats-grid-4"></div>
+                    <details class="tech-details">
+                      <summary>查看技术信息</summary>
+                      <div id="tsTechContent" class="tech-kv-list"></div>
+                    </details>
+                  </section>
+
+                  <section class="card">
+                    <div class="card-header compact param-panel-header">
+                      <div>
+                        <div class="param-title-row">
+                          <h3>核心参数快照</h3>
+                          <span id="tsParamDirtyTag" class="mini-pill warn hidden">工作文件有未提交修改</span>
+                        </div>
+                        <p id="tsParamPanelSubtitle" class="card-subtitle">默认展示已命名参数，完整离线可读</p>
+                      </div>
+                      <div class="param-panel-controls">
+                        <div id="tsParamSourceToggle" class="filter-toggle hidden">
+                          <button type="button" id="tsSourceSnapshotBtn" class="filter-btn active">快照参数</button>
+                          <button type="button" id="tsSourceWorkingBtn" class="filter-btn">当前工作文件实时参数</button>
+                        </div>
+                        <button type="button" id="tsParamFilterBtn" class="btn btn-secondary btn-xs hidden">显示全部参数</button>
+                      </div>
+                    </div>
+                    <div id="tsParamEmptyNote" class="banner banner-neutral hidden">
+                      <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                      <div id="tsParamEmptyNoteText" class="banner-text"></div>
+                    </div>
+                    <div class="table-wrap">
+                      <table class="diff-table param-table">
+                        <thead>
+                          <tr>
+                            <th class="col-param-name">参数名称</th>
+                            <th class="col-param-type">类型</th>
+                            <th class="col-param-group">所属 Group</th>
+                            <th class="col-param-val">当前值</th>
+                          </tr>
+                        </thead>
+                        <tbody id="tsParamTableBody"></tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </div>
+
+            <!-- 脚本子标签 2：参数与电池对比 / 局部恢复 -->
+            <div id="tsPaneCompare" class="model-subpane hidden">
+              <div class="card compare-toolbar">
+                <div class="compare-selectors">
+                  <div class="selector-group">
+                    <label for="scriptCompareOldSelect" class="selector-label">源版本（旧版）</label>
+                    <select id="scriptCompareOldSelect" class="select"></select>
+                  </div>
+                  <div class="selector-arrow" aria-hidden="true">
+                    <svg class="icon icon-sm"><use href="#icon-arrow-right" /></svg>
+                  </div>
+                  <div class="selector-group">
+                    <label for="scriptCompareNewSelect" class="selector-label">目标版本</label>
+                    <select id="scriptCompareNewSelect" class="select"></select>
+                  </div>
+                </div>
+                <div class="compare-toolbar-actions">
+                  <button type="button" id="runScriptDiffBtn" class="btn btn-primary">
+                    <svg class="icon icon-sm"><use href="#icon-compare" /></svg>
+                    <span>对比差异</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="scriptDiffEmptyState" class="card empty-gate">
+                <div class="empty-gate-icon">
+                  <svg class="icon icon-lg"><use href="#icon-script" /></svg>
+                </div>
+                <h3>选择两个版本以对比参数与电池差异</h3>
+                <p>离线对比任意历史版本与当前工作文件的参数值、范围与分组拓扑变动，并支持仅恢复参数值或整版回滚。</p>
+              </div>
+
+              <div id="scriptDiffLoadingState" class="card empty-gate hidden">
+                <div class="spinner"></div>
+                <h3>正在离线解析脚本差异…</h3>
+                <p>正在比对参数节点、滑块范围、画布分组与连线结构</p>
+              </div>
+
+              <div id="scriptDiffContentArea" class="script-diff-stack hidden">
+                <!-- 参数变动对比卡片 -->
+                <section class="card script-diff-card">
+                  <div class="diff-header">
+                    <div>
+                      <div class="diff-title-row">
+                        <h3>参数变动对比</h3>
+                      </div>
+                      <div id="scriptDiffSummaryPills" class="summary-pills"></div>
+                    </div>
+                    <div class="filter-toggle" role="group" aria-label="参数过滤">
+                      <button type="button" id="scriptDiffFilterSmartBtn" class="filter-btn active">已命名与变动</button>
+                      <button type="button" id="scriptDiffFilterChangedBtn" class="filter-btn">仅看变动</button>
+                      <button type="button" id="scriptDiffFilterAllBtn" class="filter-btn">全部参数</button>
+                    </div>
+                  </div>
+
+                  <div class="script-select-bar">
+                    <label class="checkbox-row">
+                      <input type="checkbox" id="scriptDiffSelectAllCb" />
+                      <span>全选可恢复的变动参数</span>
+                    </label>
+                    <span id="scriptDiffSelectedHint" class="text-muted tabular-nums">已选 0 项参数</span>
+                  </div>
+
+                  <div class="table-wrap">
+                    <table class="diff-table param-diff-table">
+                      <thead>
+                        <tr>
+                          <th class="col-param-check">选择</th>
+                          <th class="col-param-name">参数名称与分组</th>
+                          <th class="col-param-type">类型</th>
+                          <th class="col-param-delta">旧版本 → 目标版本</th>
+                          <th class="col-param-status">状态</th>
+                        </tr>
+                      </thead>
+                      <tbody id="scriptDiffParamsTbody"></tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- 画布分组与电池结构变动卡片 -->
+                <section class="card script-diff-card">
+                  <div class="card-header compact">
+                    <div>
+                      <h3>画布分组与电池结构变动</h3>
+                      <p class="card-subtitle">按画布 Group 汇总新增、删除与变动的电池数量及连线变化</p>
+                    </div>
+                    <div id="scriptDiffTopologyPills" class="summary-pills"></div>
+                  </div>
+                  <div id="scriptDiffGroupsList" class="script-groups-grid"></div>
+                </section>
+
+                <!-- 安全恢复操作面板 -->
+                <section class="card script-restore-panel">
+                  <div class="card-header compact">
+                    <div>
+                      <h3>安全恢复操作</h3>
+                      <p class="card-subtitle">恢复副本将先生成在隔离暂存区并通过重读校验，不会直接覆盖工作文件</p>
+                    </div>
+                  </div>
+
+                  <div class="restore-mode-grid" role="radiogroup" aria-label="脚本恢复模式">
+                    <label class="restore-mode-card active" id="scriptRestoreModeParamsCard">
+                      <input type="radio" name="scriptRestoreMode" id="scriptRestoreModeParams" value="params" checked />
+                      <div class="restore-mode-body">
+                        <strong>仅恢复参数值（保留当前电池逻辑）</strong>
+                        <span>将勾选参数的旧版本数值写回当前脚本，完整保留最新画布电池与连线改动。</span>
+                      </div>
+                    </label>
+                    <label class="restore-mode-card" id="scriptRestoreModeFullCard">
+                      <input type="radio" name="scriptRestoreMode" id="scriptRestoreModeFull" value="full" />
+                      <div class="restore-mode-body">
+                        <strong>整版回滚到此版本</strong>
+                        <span>将整个 Grasshopper 画布文件（电池、连线与参数）完整恢复至所选源版本。</span>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div id="scriptRestorePreviewBox" class="script-restore-preview-box hidden"></div>
+
+                  <div class="restore-action-bar">
+                    <div class="restore-action-summary">
+                      <div id="scriptRestorePlanTitle" class="restore-plan-title">—</div>
+                      <div id="scriptRestorePlanSub" class="restore-plan-sub">可先预览恢复影响，再生成恢复确认副本</div>
+                    </div>
+                    <div class="script-restore-actions">
+                      <button type="button" id="scriptRestorePreviewBtn" class="btn btn-secondary">
+                        <svg class="icon icon-xs"><use href="#icon-eye" /></svg>
+                        <span>预览恢复影响</span>
+                      </button>
+                      <button type="button" id="scriptRestoreStageBtn" class="btn btn-primary">
+                        <svg class="icon icon-sm"><use href="#icon-restore" /></svg>
+                        <span>生成恢复确认副本</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- === Case S2：脚本分区中尚未纳入版本管理的 .gh / .ghx === -->
+          <div id="detailUntrackedScript" class="detail-case hidden">
+            <div id="utsRenameCard" class="rename-banner hidden">
+              <div class="rename-banner-head">
+                <div class="rename-banner-title">
+                  <svg class="icon icon-sm"><use href="#icon-link" /></svg>
+                  <strong>检测到此脚本可能是已有受管脚本改名而来</strong>
+                </div>
+                <span class="mini-pill purple">关联历史版本</span>
+              </div>
+              <p class="rename-banner-desc">如果你只是重命名了原有脚本文件，点击下方按钮即可无缝关联原有版本时间线与参数记录，无需重新从 v1 开始：</p>
+              <div id="utsRenameList" class="rename-candidate-list"></div>
+            </div>
+
+            <section class="card onboarding-card">
+              <div class="onboarding-head">
+                <div class="model-icon-box model-icon-script">
+                  <svg class="icon"><use href="#icon-script" /></svg>
+                </div>
+                <div>
+                  <div class="model-title-row">
+                    <h2 id="utsFileName">—</h2>
+                    <span id="utsFormatPill" class="mini-pill teal">.GH</span>
+                    <span class="mini-pill neutral">未纳管</span>
+                  </div>
+                  <p id="utsFileMeta" class="card-subtitle tabular-nums">—</p>
+                </div>
+                <button type="button" id="utsOpenGhBtn" class="btn btn-secondary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Grasshopper 中打开</span>
+                </button>
+              </div>
+
+              <p class="onboarding-desc">
+                此脚本位于「脚本」工作分区内。纳入版本管理后，ModelLedger 将自动离线保存第 1 版快照、生成画布拓扑预览与参数索引，无需启动 Rhino 即可随时提交版本、对比参数差异与安全恢复。
+              </p>
+
+              <div id="utsStatsGrid" class="stats-grid stats-grid-4"></div>
+
+              <form id="utsTrackForm" class="stack-form onboarding-form">
+                <div class="form-row-2">
+                  <div class="form-field">
+                    <label for="utsOwnerInput" class="field-label">记录人</label>
+                    <input type="text" id="utsOwnerInput" class="input" required placeholder="例如：本机设计师" />
+                  </div>
+                  <div class="form-field">
+                    <label for="utsMessageInput" class="field-label">第 1 版说明</label>
+                    <input type="text" id="utsMessageInput" class="input" value="初始版本" placeholder="记录当前参数化逻辑概况" required />
+                  </div>
+                </div>
+                <div class="form-actions-inline">
+                  <button type="submit" id="utsTrackSubmitBtn" class="btn btn-primary">
+                    <svg class="icon icon-sm"><use href="#icon-plus" /></svg>
+                    <span>纳入版本管理</span>
+                  </button>
+                  <span class="field-hint">离线即可直接纳入版本管理，无需启动 Rhino。</span>
+                </div>
+              </form>
+            </section>
+
+            <section id="utsParamSection" class="card">
+              <div class="card-header compact param-panel-header">
+                <div>
+                  <h3>实时参数预览</h3>
+                  <p class="card-subtitle">已离线解析当前磁盘脚本的参数节点</p>
+                </div>
+                <button type="button" id="utsParamFilterBtn" class="btn btn-secondary btn-xs hidden">显示全部参数</button>
+              </div>
+              <div id="utsParamEmptyNote" class="banner banner-neutral hidden">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div id="utsParamEmptyNoteText" class="banner-text"></div>
+              </div>
+              <div class="table-wrap">
+                <table class="diff-table param-table">
+                  <thead>
+                    <tr>
+                      <th class="col-param-name">参数名称</th>
+                      <th class="col-param-type">类型</th>
+                      <th class="col-param-group">所属 Group</th>
+                      <th class="col-param-val">当前值</th>
+                    </tr>
+                  </thead>
+                  <tbody id="utsParamTableBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- === Case S3：阶段归档目录中的只读 .gh / .ghx 快照 === -->
+          <div id="detailArchivedScript" class="detail-case hidden">
+            <section class="card model-header-card">
+              <div class="model-header-left">
+                <div class="model-icon-box model-icon-archive">
+                  <svg class="icon"><use href="#icon-archive" /></svg>
+                </div>
+                <div class="model-header-info">
+                  <div class="model-title-row">
+                    <h2 id="asFileName">—</h2>
+                    <span id="asMilestoneBadge" class="mini-pill purple">阶段归档 · 只读快照</span>
+                    <span id="asVersionBadge" class="ver-badge hidden">封存版本 v1</span>
+                  </div>
+                  <div id="asMetaSub" class="model-meta-sub tabular-nums">—</div>
+                </div>
+              </div>
+              <div class="model-header-actions">
+                <button type="button" id="asJumpWorkingBtn" class="btn btn-secondary btn-sm hidden">
+                  <svg class="icon icon-xs"><use href="#icon-arrow-right" /></svg>
+                  <span>跳转到当前工作脚本</span>
+                </button>
+                <button type="button" id="asOpenGhBtn" class="btn btn-primary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Grasshopper 中打开</span>
+                </button>
+              </div>
+            </section>
+
+            <div class="archived-detail-grid">
+              <section class="card preview-hero-card">
+                <div id="asPreviewStage" class="preview-stage preview-stage-svg" title="点击查看大图">
+                  <div class="preview-placeholder">
+                    <svg class="icon icon-lg"><use href="#icon-script" /></svg>
+                    <span>暂无封存画布拓扑预览图</span>
+                  </div>
+                </div>
+                <div class="preview-caption-bar">
+                  <div>
+                    <h3 id="asVersionMessage" class="preview-ver-title">—</h3>
+                    <p id="asVersionTime" class="preview-ver-sub">—</p>
+                  </div>
+                </div>
+              </section>
+
+              <div class="preview-side-col">
+                <section class="card">
+                  <div class="card-header compact">
+                    <h3>封存时画布概览</h3>
+                  </div>
+                  <div id="asStatsGrid" class="stats-grid"></div>
+                </section>
+              </div>
+            </div>
+
+            <section class="card">
+              <div class="card-header compact param-panel-header">
+                <div>
+                  <h3>封存时参数快照</h3>
+                  <p class="card-subtitle">离线可读的历史只读参数记录</p>
+                </div>
+                <button type="button" id="asParamFilterBtn" class="btn btn-secondary btn-xs hidden">显示全部参数</button>
+              </div>
+              <div id="asParamEmptyNote" class="banner banner-neutral hidden">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div id="asParamEmptyNoteText" class="banner-text"></div>
+              </div>
+              <div class="table-wrap">
+                <table class="diff-table param-table">
+                  <thead>
+                    <tr>
+                      <th class="col-param-name">参数名称</th>
+                      <th class="col-param-type">类型</th>
+                      <th class="col-param-group">所属 Group</th>
+                      <th class="col-param-val">封存数值</th>
+                    </tr>
+                  </thead>
+                  <tbody id="asParamTableBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- === Case S4：脚本分区之外的 .gh / .ghx 文件 === -->
+          <div id="detailOutsideScript" class="detail-case hidden">
+            <section class="card notice-detail-card">
+              <div class="onboarding-head">
+                <div class="model-icon-box model-icon-script">
+                  <svg class="icon"><use href="#icon-script" /></svg>
+                </div>
+                <div>
+                  <div class="model-title-row">
+                    <h2 id="osFileName">—</h2>
+                    <span id="osFormatPill" class="mini-pill teal">.GH</span>
+                    <span class="mini-pill neutral">未在脚本分区</span>
+                  </div>
+                  <p id="osFileMeta" class="card-subtitle tabular-nums">—</p>
+                </div>
+                <button type="button" id="osOpenGhBtn" class="btn btn-primary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Grasshopper 中打开</span>
+                </button>
+              </div>
+              <div class="banner banner-neutral">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div class="banner-text">
+                  此脚本位于「脚本」工作分区之外，当前仅支持参数预览；如需版本管理与参数恢复，请放入项目根目录的「脚本」文件夹中。
+                </div>
+              </div>
+              <div id="osStatsGrid" class="stats-grid stats-grid-4"></div>
+            </section>
+
+            <section id="osParamSection" class="card">
+              <div class="card-header compact param-panel-header">
+                <div>
+                  <h3>实时参数预览</h3>
+                  <p class="card-subtitle">已离线解析当前脚本参数</p>
+                </div>
+                <button type="button" id="osParamFilterBtn" class="btn btn-secondary btn-xs hidden">显示全部参数</button>
+              </div>
+              <div id="osParamEmptyNote" class="banner banner-neutral hidden">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div id="osParamEmptyNoteText" class="banner-text"></div>
+              </div>
+              <div class="table-wrap">
+                <table class="diff-table param-table">
+                  <thead>
+                    <tr>
+                      <th class="col-param-name">参数名称</th>
+                      <th class="col-param-type">类型</th>
+                      <th class="col-param-group">所属 Group</th>
+                      <th class="col-param-val">当前值</th>
+                    </tr>
+                  </thead>
+                  <tbody id="osParamTableBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+

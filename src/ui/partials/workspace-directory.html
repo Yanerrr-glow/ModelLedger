@@ -1,0 +1,98 @@
+        <!-- 离线柔和提示条 -->
+        <div id="filesOfflineBanner" class="banner banner-amber hidden">
+          <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+          <div class="banner-text">
+            Rhino 未运行 · 当前为<strong>离线模式</strong>，可正常浏览项目目录、图片/文本、模型历史缩略图，并<strong>完整离线管理 Grasshopper 脚本版本与参数恢复</strong>；开启 Rhino 后即可对 .3dm 模型提交版本与局部恢复。
+          </div>
+          <button type="button" id="filesBannerRetryBtn" class="btn btn-secondary btn-xs">重新检测</button>
+        </div>
+
+        <!-- ===== Level 1：项目目录视图（GitHub Repo Home） ===== -->
+        <div id="filesDirectoryView" class="files-level-pane">
+          <!-- 上下文面包屑与工具条 -->
+          <div class="context-bar">
+            <div class="context-bar-left">
+              <nav id="dirBreadcrumbs" class="breadcrumbs" aria-label="目录路径"></nav>
+              <span id="dirZonePill" class="mini-pill neutral">项目根目录</span>
+            </div>
+            <div class="context-bar-right">
+              <div class="view-toggle" role="group" aria-label="视图切换">
+                <button type="button" id="dirViewListBtn" class="view-toggle-btn active" title="列表视图">
+                  <svg class="icon icon-xs"><use href="#icon-list" /></svg>
+                  <span>列表</span>
+                </button>
+                <button type="button" id="dirViewGalleryBtn" class="view-toggle-btn" title="缩略图网格">
+                  <svg class="icon icon-xs"><use href="#icon-grid" /></svg>
+                  <span>缩略图网格</span>
+                </button>
+              </div>
+              <button type="button" id="openMkdirModalBtn" class="btn btn-secondary btn-sm">
+                <svg class="icon icon-xs"><use href="#icon-folder-plus" /></svg>
+                <span>新建子文件夹</span>
+              </button>
+              <button type="button" id="refreshDirBtn" class="icon-btn" title="刷新目录">
+                <svg class="icon icon-sm"><use href="#icon-refresh" /></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 阶段归档目录只读提示条 -->
+          <div id="dirMilestoneBanner" class="banner banner-purple hidden">
+            <svg class="icon icon-sm"><use href="#icon-archive" /></svg>
+            <div id="dirMilestoneBannerText" class="banner-text"></div>
+          </div>
+
+          <!-- 同目录改名检测横幅 -->
+          <div id="dirRenameBanner" class="rename-banner hidden">
+            <div class="rename-banner-head">
+              <div class="rename-banner-title">
+                <svg class="icon icon-sm"><use href="#icon-link" /></svg>
+                <strong id="dirRenameTitle">检测到同目录内的受管文件可能已改名</strong>
+              </div>
+              <span class="mini-pill purple">可关联历史版本</span>
+            </div>
+            <p id="dirRenameDesc" class="rename-banner-desc">原路径下的受管文件已不在当前目录，以下新文件名可能是改名后的同一文件。确认后可无缝延续原有版本记录与缩略图：</p>
+            <div id="dirRenameList" class="rename-candidate-list"></div>
+          </div>
+
+          <!-- GitHub 风格文件列表卡片 -->
+          <section id="dirListCard" class="repo-table-card">
+            <div class="repo-table-header">
+              <div class="repo-header-stats">
+                <span id="dirSummaryText" class="text-muted">加载目录中…</span>
+              </div>
+              <div id="dirQuickPills" class="repo-header-pills"></div>
+            </div>
+            <div class="repo-table-scroll">
+              <table class="repo-table">
+                <thead>
+                  <tr>
+                    <th class="col-name">名称</th>
+                    <th class="col-meta">版本与说明</th>
+                    <th class="col-status">状态</th>
+                    <th class="col-time">更新时间 / 大小</th>
+                  </tr>
+                </thead>
+                <tbody id="dirTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- 缩略图网格卡片视图 -->
+          <section id="dirGallerySection" class="gallery-section hidden">
+            <div id="dirGalleryGrid" class="gallery-grid"></div>
+          </section>
+
+          <!-- GitHub 风格 README.md 卡片 -->
+          <section id="dirReadmeCard" class="readme-card hidden">
+            <div class="readme-header">
+              <div class="readme-header-left">
+                <svg class="icon icon-sm"><use href="#icon-book" /></svg>
+                <span id="dirReadmeTitle">README.md</span>
+              </div>
+              <button type="button" id="openReadmeDetailBtn" class="text-btn">查看文件</button>
+            </div>
+            <article id="dirReadmeBody" class="markdown-body"></article>
+          </section>
+        </div>
+
