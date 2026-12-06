@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ModelLedger — 3D 项目工作空间与模型版本工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/css/file-detail.css" />
+  <link rel="stylesheet" href="/css/workspace-actions.css" />
+  <link rel="stylesheet" href="/css/script-detail.css" />
+  <link rel="stylesheet" href="/css/responsive.css" />
+</head>
+<body>
+  <!-- 内联精致线性 SVG 图标库（零外部依赖、零 Emoji） -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <defs>
+      <symbol id="icon-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2.5L3.5 7.25v9.5L12 21.5l8.5-4.75v-9.5L12 2.5z" />
+        <path d="M3.5 7.25L12 12l8.5-4.75" />
+        <path d="M12 12v9.5" />
+        <path d="M7.75 9.65L16.25 4.9" stroke-opacity="0.55" />
+      </symbol>
+      <symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 7a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+      </symbol>
+      <symbol id="icon-folder-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 7a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+        <line x1="12" y1="10.5" x2="12" y2="15.5" />
+        <line x1="9.5" y1="13" x2="14.5" y2="13" />
+      </symbol>
+      <symbol id="icon-cube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+        <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+        <line x1="12" y1="22.08" x2="12" y2="12" />
+      </symbol>
+      <symbol id="icon-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <circle cx="8.5" cy="9.5" r="1.5" />
+        <path d="M21 15.5l-4.5-4.5-6 6-2.5-2.5L3 19.5" />
+      </symbol>
+      <symbol id="icon-file-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 2.5H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8.5L14 2.5z" />
+        <polyline points="14 2.5 14 8.5 20 8.5" />
+        <line x1="8" y1="13" x2="16" y2="13" />
+        <line x1="8" y1="17" x2="13.5" y2="17" />
+      </symbol>
+      <symbol id="icon-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 2.5H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8.5L14 2.5z" />
+        <polyline points="14 2.5 14 8.5 20 8.5" />
+      </symbol>
+      <symbol id="icon-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="4" width="19" height="4.5" rx="1.2" />
+        <path d="M4.5 8.5v9.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8.5" />
+        <line x1="9.5" y1="13" x2="14.5" y2="13" />
+      </symbol>
+      <symbol id="icon-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3L2.5 8 12 13l9.5-5L12 3z" />
+        <path d="M2.5 12.5L12 17.5l9.5-5" />
+        <path d="M2.5 17L12 22l9.5-5" />
+      </symbol>
+      <symbol id="icon-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </symbol>
+      <symbol id="icon-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="5" x2="12" y2="19" />
+        <line x1="5" y1="12" x2="19" y2="12" />
+      </symbol>
+      <symbol id="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 0 1-15.36 6.36L3 16" />
+        <path d="M3 12a9 9 0 0 1 15.36-6.36L21 8" />
+        <polyline points="21 3 21 8 16 8" />
+        <polyline points="3 21 3 16 8 16" />
+      </symbol>
+      <symbol id="icon-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+        <polyline points="15 3 21 3 21 9" />
+        <line x1="10" y1="14" x2="21" y2="3" />
+      </symbol>
+      <symbol id="icon-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+        <path d="M3 3v5h5" />
+      </symbol>
+      <symbol id="icon-shield-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2.5L4 6v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V6l-8-3.5z" />
+        <line x1="12" y1="8.5" x2="12" y2="13" />
+        <circle cx="12" cy="16.5" r="0.8" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="icon-check-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9.5" />
+        <polyline points="8.5 12.2 11 14.7 15.8 9.6" />
+      </symbol>
+      <symbol id="icon-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9.5" />
+        <line x1="12" y1="16" x2="12" y2="11.5" />
+        <circle cx="12" cy="8.2" r="0.8" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="9" y="9" width="12" height="12" rx="2" />
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+      </symbol>
+      <symbol id="icon-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6 9 12 15 18 9" />
+      </symbol>
+      <symbol id="icon-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 6 15 12 9 18" />
+      </symbol>
+      <symbol id="icon-arrow-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="19" y1="12" x2="5" y2="12" />
+        <polyline points="11 6 5 12 11 18" />
+      </symbol>
+      <symbol id="icon-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="5" y1="12" x2="19" y2="12" />
+        <polyline points="13 6 19 12 13 18" />
+      </symbol>
+      <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18" />
+        <line x1="6" y1="6" x2="18" y2="18" />
+      </symbol>
+      <symbol id="icon-compare" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="7" height="16" rx="1.5" />
+        <rect x="14" y="4" width="7" height="16" rx="1.5" />
+        <path d="M10 12h4" />
+      </symbol>
+      <symbol id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="icon-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="11" width="16" height="10" rx="2" />
+        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+      </symbol>
+      <symbol id="icon-switch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="17 1 21 5 17 9" />
+        <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+        <polyline points="7 23 3 19 7 15" />
+        <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+      </symbol>
+      <symbol id="icon-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="8" y1="6" x2="20" y2="6" />
+        <line x1="8" y1="12" x2="20" y2="12" />
+        <line x1="8" y1="18" x2="20" y2="18" />
+        <circle cx="4" cy="6" r="1" fill="currentColor" stroke="none" />
+        <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
+        <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="icon-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="7.5" height="7.5" rx="1.5" />
+        <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" />
+        <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" />
+        <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" />
+      </symbol>
+      <symbol id="icon-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+      </symbol>
+      <symbol id="icon-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 13a5 5 0 0 0 7.54.54l2.5-2.5a5 5 0 0 0-7.07-7.07l-1.41 1.41" />
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-2.5 2.5a5 5 0 0 0 7.07 7.07l1.41-1.41" />
+      </symbol>
+      <symbol id="icon-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="16 18 22 12 16 6" />
+        <polyline points="8 6 2 12 8 18" />
+      </symbol>
+      <symbol id="icon-script" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="4" y1="7" x2="10" y2="7" />
+        <line x1="14" y1="7" x2="20" y2="7" />
+        <circle cx="12" cy="7" r="2" />
+        <line x1="4" y1="12" x2="6" y2="12" />
+        <line x1="10" y1="12" x2="20" y2="12" />
+        <circle cx="8" cy="12" r="2" />
+        <line x1="4" y1="17" x2="14" y2="17" />
+        <line x1="18" y1="17" x2="20" y2="17" />
+        <circle cx="16" cy="17" r="2" />
+      </symbol>
+      <symbol id="icon-nodes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="6" height="5" rx="1.2" />
+        <rect x="3" y="15" width="6" height="5" rx="1.2" />
+        <rect x="15" y="9.5" width="6" height="5" rx="1.2" />
+        <path d="M9 6.5h2.5a1.5 1.5 0 0 1 1.5 1.5v4h2" />
+        <path d="M9 17.5h2.5a1.5 1.5 0 0 0 1.5-1.5v-4" />
+      </symbol>
+      <symbol id="icon-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="3 6 5 6 21 6" />
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+        <path d="M10 11v6" />
+        <path d="M14 11v6" />
+        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+      </symbol>
+    </defs>
+  </svg>
+
+  <!-- ==================== 顶部全局导航栏 (56px) ==================== -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" id="brandHomeBtn" class="brand-btn" title="切换或打开项目">
+        <span class="brand-mark">
+          <svg class="icon"><use href="#icon-logo" /></svg>
+        </span>
+        <span class="brand-name">ModelLedger</span>
+      </button>
+      <div id="projectBreadcrumb" class="project-breadcrumb hidden">
+        <span class="breadcrumb-sep">/</span>
+        <button type="button" id="projectTitleBtn" class="project-chip" title="返回项目根目录">
+          <span id="projectTitleText" class="project-chip-name">未命名项目</span>
+        </button>
+      </div>
+    </div>
+
+    <nav id="mainNav" class="topbar-center hidden" aria-label="工作空间主功能切换">
+      <div class="segmented-control" role="tablist">
+        <button type="button" class="segmented-btn active" data-tab="files" role="tab" aria-selected="true">
+          <svg class="icon icon-sm"><use href="#icon-folder" /></svg>
+          <span>文件目录</span>
+        </button>
+        <button type="button" class="segmented-btn" data-tab="milestones" role="tab" aria-selected="false">
+          <svg class="icon icon-sm"><use href="#icon-archive" /></svg>
+          <span>阶段归档</span>
+          <span id="milestoneCountBadge" class="tab-badge hidden">0</span>
+        </button>
+        <button type="button" class="segmented-btn" data-tab="checkouts" role="tab" aria-selected="false">
+          <svg class="icon icon-sm"><use href="#icon-users" /></svg>
+          <span>协作签出</span>
+          <span id="checkoutCountBadge" class="tab-badge hidden">0</span>
+        </button>
+      </div>
+    </nav>
+
+    <div class="topbar-right">
+      <button type="button" id="topPackageMilestoneBtn" class="btn btn-accent-subtle btn-sm hidden">
+        <svg class="icon icon-xs"><use href="#icon-archive" /></svg>
+        <span>创建阶段归档</span>
+      </button>
+
+      <div class="rhino-popover-anchor">
+        <button type="button" id="rhinoStatusBtn" class="status-pill offline" aria-expanded="false">
+          <span class="status-dot"></span>
+          <span id="rhinoStatusLabel">正在检测 Rhino…</span>
+        </button>
+
+        <!-- Rhino 连接状态浮层 -->
+        <div id="rhinoPopover" class="popover hidden" role="dialog" aria-label="Rhino 连接状态">
+          <div class="popover-header">
+            <span class="popover-title">Rhino 本地连接</span>
+            <span id="rhinoPopoverBadge" class="mini-pill neutral">离线</span>
+          </div>
+          <div class="popover-body">
+            <div class="kv-row">
+              <span class="kv-label">版本</span>
+              <span id="rhinoPopoverVersion" class="kv-value tabular-nums">未连接</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">活动文档</span>
+              <span id="rhinoPopoverDoc" class="kv-value text-truncate" title="">无</span>
+            </div>
+            <div id="rhinoModifiedRow" class="kv-row hidden">
+              <span class="kv-label">文档状态</span>
+              <span class="mini-pill warn">有未保存修改</span>
+            </div>
+            <p class="field-hint popover-hint">
+              开启 Rhino 8 并启用本机连接后即可对 .3dm 模型提交版本、对比图层及局部恢复；离线时仍可完整浏览项目目录、图片、文档，并离线管理 Grasshopper 脚本版本与参数恢复。
+            </p>
+          </div>
+          <div class="popover-footer">
+            <button type="button" id="refreshHealthBtn" class="btn btn-primary btn-sm">
+              <svg class="icon icon-xs"><use href="#icon-refresh" /></svg>
+              <span>重新检测</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <button type="button" id="switchProjectBtn" class="btn btn-secondary btn-sm hidden">
+        <svg class="icon icon-xs"><use href="#icon-switch" /></svg>
+        <span id="switchProjectLabel">切换项目</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== 主内容容器 ==================== -->
+  <main class="app-shell">
+    <!-- include:partials/welcome.html -->
+    <!-- ==================== 视图 1：文件目录与文件详情（2 级流） ==================== -->
+    <section id="viewFiles" class="view-page hidden">
+      <div class="page-container">
+        <!-- include:partials/workspace-directory.html -->
+        <!-- ===== Level 2：文件详情视图 ===== -->
+        <div id="filesDetailView" class="files-level-pane hidden">
+          <!-- 顶部返回与路径面包屑 -->
+          <div class="context-bar detail-context-bar">
+            <div class="context-bar-left">
+              <button type="button" id="detailBackToDirBtn" class="btn btn-secondary btn-sm">
+                <svg class="icon icon-xs"><use href="#icon-arrow-left" /></svg>
+                <span>返回目录</span>
+              </button>
+              <nav id="detailBreadcrumbs" class="breadcrumbs" aria-label="文件路径"></nav>
+            </div>
+            <div class="context-bar-right">
+              <button type="button" id="refreshDetailBtn" class="icon-btn" title="刷新当前文件">
+                <svg class="icon icon-sm"><use href="#icon-refresh" /></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 详情加载中 -->
+          <div id="detailLoadingCard" class="card empty-gate hidden">
+            <div class="spinner"></div>
+            <h3>正在读取文件详情…</h3>
+            <p>正在加载本地文件信息与版本缓存</p>
+          </div>
+
+          <!-- include:partials/model-detail.html -->
+          <!-- include:partials/script-detail.html -->
+          <!-- include:partials/other-file-detail.html -->
+        </div>
+      </div>
+    </section>
+
+    <!-- include:partials/workspace-panels.html -->
+  </main>
+
+  <!-- include:partials/modals.html -->
+  <!-- ==================== 轻提示容器（严格锚定右下角） ==================== -->
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

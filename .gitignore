@@ -1,0 +1,24 @@
+# Only explicitly public project content is eligible for tracking.
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/pyproject.toml
+!/MANIFEST.in
+!/src/
+!/docs/
+!/测试/
+!/数据/
+/数据/*
+!/数据/public/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.env
+.env.*
+*.log
+*.lnk
+*.rhl
+*.3dmbak
+.modelledger/

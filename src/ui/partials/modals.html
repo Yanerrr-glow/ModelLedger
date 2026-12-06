@@ -1,0 +1,300 @@
+  <!-- ==================== 弹窗：新建子文件夹 ==================== -->
+  <div id="mkdirModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mkdirModalTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h3 id="mkdirModalTitle">新建子文件夹</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="mkdirModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <form id="mkdirForm" class="modal-body stack-form">
+        <div class="form-field">
+          <label for="mkdirNameInput" class="field-label">文件夹名称</label>
+          <input type="text" id="mkdirNameInput" class="input" placeholder="例如：渲染图 / 单体 / 汇报文本" required />
+          <p id="mkdirParentHint" class="field-hint">将创建在当前目录下</p>
+        </div>
+        <div class="modal-footer modal-footer-bleed">
+          <button type="button" class="btn btn-secondary" data-close-modal="mkdirModal">取消</button>
+          <button type="submit" id="mkdirSubmitBtn" class="btn btn-primary">创建文件夹</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：提交新版本 ==================== -->
+  <div id="recordModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="recordModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="recordModalTitle">提交新版本</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="recordModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <form id="recordForm" class="modal-body stack-form">
+        <div id="recordModelHint" class="checkin-summary-box"></div>
+        <div class="form-field">
+          <label for="recordOwnerInput" class="field-label">记录人</label>
+          <input type="text" id="recordOwnerInput" class="input" required placeholder="例如：本机设计师" />
+        </div>
+        <div class="form-field">
+          <label for="recordMessageInput" class="field-label">版本备注</label>
+          <textarea id="recordMessageInput" class="textarea" rows="3" placeholder="例如：微调南立面窗框韵律，增加入口雨棚" required></textarea>
+        </div>
+        <div id="recordErrorBox" class="alert-card alert-danger hidden">
+          <div class="alert-card-icon"><svg class="icon icon-sm"><use href="#icon-shield-alert" /></svg></div>
+          <div class="alert-card-body">
+            <strong id="recordErrorTitle">提交未成功</strong>
+            <div id="recordErrorMsg" class="alert-text"></div>
+          </div>
+        </div>
+        <div class="modal-footer modal-footer-bleed">
+          <button type="button" class="btn btn-secondary" data-close-modal="recordModal">取消</button>
+          <button type="submit" id="recordSubmitBtn" class="btn btn-primary">确认提交</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：应用局部恢复确认副本 ==================== -->
+  <div id="applyRestoreModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="applyRestoreTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="applyRestoreTitle">确认应用局部恢复到原文件</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="applyRestoreModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <form id="applyRestoreForm" class="modal-body stack-form">
+        <div id="applyRestoreSummary" class="checkin-summary-box"></div>
+            <div class="banner banner-info">
+              <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+              <div id="applyRestoreSafetyNote" class="banner-text">
+                安全保障：若当前原文件存在未提交修改，系统会先自动备份当前状态为一个独立版本，再安全替换原文件并记录恢复后的新版本。
+              </div>
+            </div>
+        <div class="form-field">
+          <label for="applyRestoreOwnerInput" class="field-label">操作者</label>
+          <input type="text" id="applyRestoreOwnerInput" class="input" required placeholder="例如：本机设计师" />
+        </div>
+        <div class="modal-footer modal-footer-bleed">
+          <button type="button" class="btn btn-secondary" data-close-modal="applyRestoreModal">取消</button>
+          <button type="submit" id="confirmApplyRestoreBtn" class="btn btn-primary">确认应用到原文件</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：放弃局部恢复确认副本 ==================== -->
+  <div id="discardRestoreModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="discardRestoreTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h3 id="discardRestoreTitle">放弃局部恢复副本</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="discardRestoreModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="discardRestoreDesc" class="confirm-desc">确认放弃此待确认副本吗？</p>
+        <p class="field-hint">原文件与所有历史版本均不受影响。</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="discardRestoreModal">取消</button>
+        <button type="button" id="confirmDiscardRestoreBtn" class="btn btn-danger">确认放弃</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：签入图层 ==================== -->
+  <div id="expandCheckoutModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="expandCheckoutModalTitle">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="expandCheckoutModalTitle" tabindex="-1">扩展签出范围</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="expandCheckoutModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <form id="expandCheckoutForm" class="modal-body stack-form">
+        <div id="expandCheckoutSummary" class="checkin-summary-box"></div>
+        <p id="expandCheckoutLoading" class="field-hint" role="status">正在读取最新图层与签出状态…</p>
+        <fieldset id="expandCheckoutPicker" class="checkout-picker hidden">
+          <legend class="field-label">追加图层</legend>
+          <div id="expandCheckoutLayerList" class="checkout-layer-list"></div>
+          <label class="checkout-option checkout-structure-option">
+            <input type="checkbox" id="expandCheckoutStructureInput" />
+            <span class="checkout-option-label field-label">允许增删图层（图层结构权限）</span>
+            <span id="expandCheckoutStructureBadge" class="mini-pill warn checkout-lock-badge hidden"></span>
+          </label>
+        </fieldset>
+        <p id="expandCheckoutOfflineHint" class="field-hint text-warn hidden">需要连接 Rhino 8 后才能扩展范围。</p>
+        <div id="expandCheckoutErrorBox" class="alert-card hidden" role="alert">
+          <div class="alert-card-icon"><svg class="icon"><use href="#icon-shield-alert" /></svg></div>
+          <div class="alert-card-body">
+            <h4 id="expandCheckoutErrorTitle"></h4>
+            <p id="expandCheckoutErrorMessage" class="alert-text"></p>
+            <p id="expandCheckoutErrorHint" class="alert-hint"></p>
+          </div>
+        </div>
+        <div class="modal-footer modal-footer-bleed">
+          <button type="button" class="btn btn-secondary" data-close-modal="expandCheckoutModal">取消</button>
+          <button type="submit" id="expandCheckoutSubmitBtn" class="btn btn-primary" disabled>确认扩展范围</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="checkinModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="checkinModalTitle">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="checkinModalTitle">签入工作副本</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="checkinModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <form id="checkinForm" class="modal-body stack-form">
+        <div id="checkinTargetSummary" class="checkin-summary-box"></div>
+
+        <div class="form-field">
+          <label for="checkinMessageInput" class="field-label">本次修改说明</label>
+          <textarea id="checkinMessageInput" class="textarea" rows="3" placeholder="简述本次签出范围内的修改" required></textarea>
+        </div>
+
+        <div id="checkinErrorBox" class="alert-card alert-danger hidden">
+          <div class="alert-card-icon"><svg class="icon"><use href="#icon-shield-alert" /></svg></div>
+          <div class="alert-card-body">
+            <h4 id="checkinErrorTitle">签入被安全拦截</h4>
+            <ul id="checkinErrorList" class="alert-list"></ul>
+            <p id="checkinErrorHint" class="alert-hint"></p>
+          </div>
+        </div>
+
+        <div class="modal-footer modal-footer-bleed modal-footer-between">
+          <button type="button" id="checkinOpenCopyBtn" class="btn btn-secondary btn-sm">
+            <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+            <span>在 Rhino 打开副本</span>
+          </button>
+          <div class="modal-footer-right">
+            <button type="button" class="btn btn-secondary" data-close-modal="checkinModal">取消</button>
+            <button type="submit" id="checkinSubmitBtn" class="btn btn-primary">确认签入</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：撤销签出确认 ==================== -->
+  <div id="releaseModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="releaseModalTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h3 id="releaseModalTitle">撤销签出</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="releaseModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="releaseConfirmDesc" class="confirm-desc">确认撤销这次签出吗？</p>
+        <p class="field-hint">撤销将释放本次签出的全部权限。未签入的工作副本修改不会合并进主版本。</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="releaseModal">取消</button>
+        <button type="button" id="confirmReleaseBtn" class="btn btn-danger">确认撤销</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：创建阶段归档 ==================== -->
+  <div id="milestoneModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="milestoneModalTitle">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 id="milestoneModalTitle">创建阶段归档</h3>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="milestoneModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <form id="milestoneForm" class="modal-body stack-form">
+        <div class="form-field">
+          <label for="msNameInput" class="field-label">阶段名称</label>
+          <input type="text" id="msNameInput" class="input" placeholder="例如：一草、初版评审、终稿交付" required />
+          <p class="field-hint">将在项目根目录生成同名只读归档文件夹，当前工作区不受影响。</p>
+        </div>
+
+        <div class="form-field">
+          <label for="msNoteInput" class="field-label">阶段说明 <span class="label-optional">可选</span></label>
+          <textarea id="msNoteInput" class="textarea" rows="2" placeholder="记录本阶段的核心进展、评审要点或交付内容"></textarea>
+        </div>
+
+        <div class="form-field">
+          <span class="field-label">包含的工作分区</span>
+          <div class="zone-check-group">
+            <label class="zone-check-pill">
+              <input type="checkbox" class="ms-zone-checkbox" value="模型" checked />
+              <span>模型</span>
+            </label>
+            <label class="zone-check-pill">
+              <input type="checkbox" class="ms-zone-checkbox" value="脚本" checked />
+              <span>脚本</span>
+            </label>
+            <label class="zone-check-pill">
+              <input type="checkbox" class="ms-zone-checkbox" value="图片" checked />
+              <span>图片</span>
+            </label>
+            <label class="zone-check-pill">
+              <input type="checkbox" class="ms-zone-checkbox" value="文本" checked />
+              <span>文本</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="msDirtySummaryBox" class="ms-dirty-box hidden">
+          <div class="ms-dirty-head">
+            <strong id="msDirtyTitle">检测到未提交的受管文件变更</strong>
+            <span id="msDirtyCountPill" class="mini-pill warn tabular-nums">0 个</span>
+          </div>
+          <ul id="msDirtyList" class="ms-dirty-list"></ul>
+          <label class="checkbox-row">
+            <input type="checkbox" id="msAutoRecordDirty" checked />
+            <span>归档前自动提交有变动的模型与脚本</span>
+          </label>
+          <p id="msDirtyOfflineNote" class="field-hint text-warn hidden">
+            当前 Rhino 离线，无法自动提交 .3dm 模型版本（受管脚本可离线自动提交）：你可以先开启 Rhino，或取消上方勾选以直接按磁盘现状归档。
+          </p>
+        </div>
+
+        <div class="form-field">
+          <label for="msOwnerInput" class="field-label">操作者</label>
+          <input type="text" id="msOwnerInput" class="input" required placeholder="例如：本机设计师" />
+        </div>
+
+        <div id="msErrorBox" class="alert-card alert-danger hidden">
+          <div class="alert-card-icon"><svg class="icon icon-sm"><use href="#icon-shield-alert" /></svg></div>
+          <div class="alert-card-body">
+            <strong>归档未完成</strong>
+            <div id="msErrorMsg" class="alert-text"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer modal-footer-bleed">
+          <button type="button" class="btn btn-secondary" data-close-modal="milestoneModal">取消</button>
+          <button type="submit" id="msSubmitBtn" class="btn btn-primary">
+            <svg class="icon icon-xs"><use href="#icon-archive" /></svg>
+            <span>生成阶段归档</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗：大图预览 Lightbox ==================== -->
+  <div id="lightboxModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="图片大图预览">
+    <div class="lightbox-card">
+      <div class="lightbox-header">
+        <span id="lightboxTitle" class="lightbox-title">图片预览</span>
+        <button type="button" class="icon-btn modal-close-btn" data-close-modal="lightboxModal" aria-label="关闭">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImg" src="" alt="放大预览图" />
+      </div>
+    </div>
+  </div>
+

@@ -1,0 +1,474 @@
+          <!-- === Case A：已纳入追踪的 .3dm 模型详情 === -->
+          <div id="detailTrackedModel" class="detail-case hidden">
+            <!-- 模型顶部信息条 -->
+            <section class="card model-header-card">
+              <div class="model-header-left">
+                <div class="model-icon-box">
+                  <svg class="icon"><use href="#icon-cube" /></svg>
+                </div>
+                <div class="model-header-info">
+                  <div class="model-title-row">
+                    <h2 id="tmFileName">—</h2>
+                    <span id="tmHeadBadge" class="ver-badge">HEAD v1</span>
+                    <span id="tmDirtyPill" class="mini-pill ok">与最新版一致</span>
+                  </div>
+                  <div id="tmMetaSub" class="model-meta-sub tabular-nums">—</div>
+                </div>
+              </div>
+              <div class="model-header-actions">
+                <button type="button" id="tmOpenRhinoBtn" class="btn btn-secondary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Rhino 中打开</span>
+                </button>
+                <button type="button" id="tmRecordBtn" class="btn btn-primary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-plus" /></svg>
+                  <span>提交版本</span>
+                </button>
+              </div>
+            </section>
+
+            <!-- 待确认局部恢复横幅（当 pending_restores.length > 0 时显示） -->
+            <section id="pendingRestoreSection" class="pending-restore-stack hidden"></section>
+
+            <!-- 模型内 3 个子标签 -->
+            <div class="model-subtabs-bar">
+              <div class="subbar-tabs" role="tablist">
+                <button type="button" class="subtab-btn active" data-model-subtab="history" role="tab">
+                  <svg class="icon icon-sm"><use href="#icon-eye" /></svg>
+                  <span>预览与版本历史</span>
+                </button>
+                <button type="button" class="subtab-btn" data-model-subtab="compare" role="tab">
+                  <svg class="icon icon-sm"><use href="#icon-compare" /></svg>
+                  <span>图层对比与局部恢复</span>
+                </button>
+                <button type="button" class="subtab-btn" data-model-subtab="checkouts" role="tab">
+                  <svg class="icon icon-sm"><use href="#icon-users" /></svg>
+                  <span>协作签出</span>
+                  <span id="tmCheckoutBadge" class="tab-badge hidden">0</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 子标签 1：预览与版本历史（100% 离线可用） -->
+            <div id="tmPaneHistory" class="model-subpane">
+              <div class="history-split">
+                <!-- 左窄栏：版本列表 -->
+                <aside class="card history-sidebar-card">
+                  <div class="card-header compact">
+                    <h3>版本历史</h3>
+                    <span id="tmVersionCountPill" class="count-pill tabular-nums">0 版</span>
+                  </div>
+                  <div id="tmVersionList" class="version-list"></div>
+                </aside>
+
+                <!-- 右主栏：大预览 + 元信息 + 图层清单 -->
+                <div class="history-main-col">
+                  <section class="card preview-hero-card">
+                    <div id="tmLargePreviewStage" class="preview-stage" title="点击查看大图">
+                      <div class="preview-placeholder">
+                        <svg class="icon icon-lg"><use href="#icon-cube" /></svg>
+                        <span>暂无预览缩略图</span>
+                      </div>
+                    </div>
+                    <div class="preview-caption-bar">
+                      <div class="preview-caption-left">
+                        <div class="preview-title-row">
+                          <span id="tmPreviewVerId" class="ver-badge">v1</span>
+                          <span id="tmPreviewHeadTag" class="mini-pill ok hidden">当前版本</span>
+                          <h3 id="tmPreviewMessage" class="preview-ver-title">—</h3>
+                        </div>
+                        <p id="tmPreviewMetaLine" class="preview-ver-sub">—</p>
+                      </div>
+                      <div class="preview-action-group">
+                        <button type="button" id="tmOpenVersionRhinoBtn" class="btn btn-secondary btn-sm">
+                          <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                          <span>在 Rhino 中打开此版本</span>
+                        </button>
+                        <button type="button" id="tmUseAsRestoreSourceBtn" class="btn btn-secondary btn-sm">
+                          <svg class="icon icon-xs"><use href="#icon-restore" /></svg>
+                          <span>从此版本恢复</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <div class="history-bottom-grid">
+                    <section class="card">
+                      <div class="card-header compact">
+                        <h3>版本概览</h3>
+                      </div>
+                      <div id="tmStatsGrid" class="stats-grid"></div>
+                      <details class="tech-details">
+                        <summary>查看技术信息</summary>
+                        <div id="tmTechContent" class="tech-kv-list"></div>
+                      </details>
+                    </section>
+
+                    <section class="card">
+                      <div class="card-header compact">
+                        <div>
+                          <h3>图层清单</h3>
+                          <p class="card-subtitle">已缓存的图层与构件数量（离线可读）</p>
+                        </div>
+                      </div>
+                      <div id="tmCachedLayersList" class="cached-layers-list"></div>
+                    </section>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子标签 2：图层对比与局部恢复（需 Rhino 在线） -->
+            <div id="tmPaneCompare" class="model-subpane hidden">
+              <div id="tmCompareOfflineGate" class="card empty-gate hidden">
+                <div class="empty-gate-icon">
+                  <svg class="icon icon-lg"><use href="#icon-compare" /></svg>
+                </div>
+                <h3>需要连接 Rhino 8 以对比图层差异</h3>
+                <p>开启 Rhino 8 后即可精确读取模型几何、检查共用图块是否跨层波及，并生成局部恢复确认副本。离线时可先查看「预览与版本历史」。</p>
+                <div class="empty-gate-actions">
+                  <button type="button" id="tmGateHistoryBtn" class="btn btn-secondary">返回版本历史</button>
+                  <button type="button" id="tmGateRetryBtn" class="btn btn-primary">重新检测 Rhino</button>
+                </div>
+              </div>
+
+              <div id="tmCompareActiveArea" class="compare-active-area">
+                <div class="card compare-toolbar">
+                  <div class="compare-selectors">
+                    <div class="selector-group">
+                      <label for="compareOldSelect" class="selector-label">源版本（旧版）</label>
+                      <select id="compareOldSelect" class="select"></select>
+                    </div>
+                    <div class="selector-arrow" aria-hidden="true">
+                      <svg class="icon icon-sm"><use href="#icon-arrow-right" /></svg>
+                    </div>
+                    <div class="selector-group">
+                      <label for="compareNewSelect" class="selector-label">恢复到目标</label>
+                      <select id="compareNewSelect" class="select"></select>
+                    </div>
+                  </div>
+                  <div class="compare-toolbar-actions">
+                    <span id="compareUnitsBadge" class="mini-pill neutral hidden">单位：毫米</span>
+                    <button type="button" id="runCompareLayersBtn" class="btn btn-primary">
+                      <svg class="icon icon-sm"><use href="#icon-compare" /></svg>
+                      <span>对比图层</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="compare-split">
+                  <section class="card layers-panel">
+                    <div class="card-header compact">
+                      <div>
+                        <h3>模型图层</h3>
+                        <p class="card-subtitle">点选图层查看构件变动与图块安全核验</p>
+                      </div>
+                      <span id="compareLayerCount" class="count-pill tabular-nums">0</span>
+                    </div>
+                    <div id="compareLayersList" class="layer-list">
+                      <div class="empty-block">
+                        <p class="empty-title">等待对比图层</p>
+                        <p class="empty-desc">选择两个不同版本后点击「对比图层」</p>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section class="card diff-panel">
+                    <div id="diffEmptyState" class="diff-empty-state">
+                      <div class="empty-gate-icon">
+                        <svg class="icon icon-lg"><use href="#icon-layers" /></svg>
+                      </div>
+                      <h3>在左侧选择一个图层</h3>
+                      <p>查看该图层中每件构件的位置/尺寸/属性变动、共用图块波及评估，并生成局部恢复确认副本。</p>
+                    </div>
+
+                    <div id="diffLoadingState" class="diff-empty-state hidden">
+                      <div class="spinner"></div>
+                      <h3>正在分析图层差异与图块依赖…</h3>
+                      <p>正在通过 Rhino 核验构件变动与跨层图块引用关系</p>
+                    </div>
+
+                    <div id="diffContentArea" class="diff-content-area hidden">
+                      <div class="diff-header">
+                        <div>
+                          <div class="diff-title-row">
+                            <h3 id="diffLayerTitle">—</h3>
+                            <span id="diffLayerRenamePill" class="mini-pill warn hidden"></span>
+                          </div>
+                          <div id="diffSummaryPills" class="summary-pills"></div>
+                        </div>
+                        <div class="filter-toggle">
+                          <button type="button" id="filterAllBtn" class="filter-btn active">全部</button>
+                          <button type="button" id="filterChangedBtn" class="filter-btn">仅看变动</button>
+                        </div>
+                      </div>
+
+                      <!-- 跨层图块波及 / 阻断红牌卡片 -->
+                      <div id="blockerAlertCard" class="alert-card alert-danger hidden">
+                        <div class="alert-card-icon">
+                          <svg class="icon"><use href="#icon-shield-alert" /></svg>
+                        </div>
+                        <div class="alert-card-body">
+                          <h4 id="blockerAlertTitle">检测到共用图块跨层波及，已拦截本次局部恢复</h4>
+                          <p class="alert-card-lead">为避免意外破坏其他图层，ModelLedger 已禁止直接恢复该图层：</p>
+                          <ul id="blockerAlertList" class="alert-list"></ul>
+                        </div>
+                      </div>
+
+                      <!-- 安全图块提示 -->
+                      <div id="safeBlockBanner" class="banner banner-ok hidden">
+                        <svg class="icon icon-sm"><use href="#icon-check-circle" /></svg>
+                        <div id="safeBlockBannerText" class="banner-text"></div>
+                      </div>
+
+                      <!-- 构件差异明细表 -->
+                      <div class="table-wrap">
+                        <table class="diff-table">
+                          <thead>
+                            <tr>
+                              <th>构件名称</th>
+                              <th>类型</th>
+                              <th>变化状态</th>
+                              <th>改动说明</th>
+                            </tr>
+                          </thead>
+                          <tbody id="diffObjectsTbody"></tbody>
+                        </table>
+                      </div>
+
+                      <details class="tech-details">
+                        <summary>查看技术信息</summary>
+                        <div id="diffTechContent" class="tech-panel"></div>
+                      </details>
+
+                      <!-- 生成恢复确认副本动作条 -->
+                      <div class="restore-action-bar">
+                        <div class="restore-action-summary">
+                          <div id="restorePlanTitle" class="restore-plan-title">—</div>
+                          <div id="restorePlanSub" class="restore-plan-sub">先生成局部恢复确认副本供在 Rhino 查看，确认无误后再应用回原文件</div>
+                        </div>
+                        <button type="button" id="stageRestoreBtn" class="btn btn-primary">
+                          <svg class="icon icon-sm"><use href="#icon-restore" /></svg>
+                          <span>生成恢复确认副本</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子标签 3：该模型的协作签出 -->
+            <div id="tmPaneCheckouts" class="model-subpane hidden">
+              <div class="checkouts-grid">
+                <section class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>此模型的活跃签出</h3>
+                      <p class="card-subtitle">签入工作副本时，自动检查越界修改与图块波及。</p>
+                    </div>
+                  </div>
+                  <div id="tmCheckoutsList" class="checkout-list"></div>
+                </section>
+
+                <section class="card card-elevated">
+                  <div class="card-header">
+                    <div>
+                      <h3>签出图层</h3>
+                      <p class="card-subtitle">选择图层和所需权限，生成一份独立工作副本。</p>
+                    </div>
+                  </div>
+                  <form id="tmCheckoutForm" class="stack-form">
+                    <div class="form-field">
+                      <fieldset id="tmCheckoutLayerPicker" class="checkout-picker">
+                        <legend class="field-label">选择图层</legend>
+                        <div id="tmCheckoutLayerList" class="checkout-layer-list"></div>
+                      </fieldset>
+                      <div id="tmCheckoutLayerCustom" class="form-field hidden">
+                        <label for="tmCheckoutLayerCustomInput" class="field-label">手动输入图层</label>
+                        <textarea id="tmCheckoutLayerCustomInput" class="textarea" rows="3" aria-describedby="tmCheckoutLayerCustomHint"></textarea>
+                        <p id="tmCheckoutLayerCustomHint" class="field-hint">输入图层名、完整路径或 GUID，用逗号、顿号或换行分隔。</p>
+                      </div>
+                      <div class="field-inline-action">
+                        <button type="button" id="tmToggleCustomLayerBtn" class="text-btn">手动输入图层名</button>
+                      </div>
+                    </div>
+                    <label class="checkout-option checkout-structure-option">
+                      <input type="checkbox" id="tmCheckoutStructureInput" aria-describedby="tmCheckoutStructureHint" />
+                      <span class="checkout-option-label">
+                        <span class="field-label">允许增删图层（签出图层结构权限）</span>
+                        <span id="tmCheckoutStructureHint" class="field-hint">仅锁定图层结构变更权，不锁死其他无关图层</span>
+                      </span>
+                      <span id="tmCheckoutStructureBadge" class="mini-pill warn checkout-lock-badge hidden"></span>
+                    </label>
+                    <div class="form-field">
+                      <label for="tmCheckoutOwnerInput" class="field-label">操作者</label>
+                      <input type="text" id="tmCheckoutOwnerInput" class="input" placeholder="例如：本机设计师 / Alice / Bob" required />
+                      <div class="owner-quick-chips">
+                        <span class="micro-label">常用：</span>
+                        <button type="button" class="chip-btn" data-owner-preset="本机设计师">本机设计师</button>
+                        <button type="button" class="chip-btn" data-owner-preset="Alice">Alice</button>
+                        <button type="button" class="chip-btn" data-owner-preset="Bob">Bob</button>
+                      </div>
+                    </div>
+                    <button type="submit" id="tmCheckoutSubmitBtn" class="btn btn-primary btn-full">
+                      <svg class="icon icon-sm"><use href="#icon-lock" /></svg>
+                      <span>签出图层并生成工作副本</span>
+                    </button>
+                    <p id="tmCheckoutOfflineHint" class="field-hint text-warn hidden">需要连接 Rhino 8 后才能创建签出。</p>
+                  </form>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- === Case B：模型分区中尚未纳入追踪的 .3dm === -->
+          <div id="detailUntrackedModel" class="detail-case hidden">
+            <div id="utRenameCard" class="rename-banner hidden">
+              <div class="rename-banner-head">
+                <div class="rename-banner-title">
+                  <svg class="icon icon-sm"><use href="#icon-link" /></svg>
+                  <strong>检测到此文件可能是已有模型改名而来</strong>
+                </div>
+                <span class="mini-pill purple">关联历史</span>
+              </div>
+              <p class="rename-banner-desc">如果你只是重命名了原有模型文件，点击下方按钮即可无缝关联原有版本时间线，无需重新从 v1 开始：</p>
+              <div id="utRenameList" class="rename-candidate-list"></div>
+            </div>
+
+            <section class="card onboarding-card">
+              <div class="onboarding-head">
+                <div class="model-icon-box">
+                  <svg class="icon"><use href="#icon-cube" /></svg>
+                </div>
+                <div>
+                  <div class="model-title-row">
+                    <h2 id="utFileName">—</h2>
+                    <span class="mini-pill neutral">未纳管</span>
+                  </div>
+                  <p id="utFileMeta" class="card-subtitle tabular-nums">—</p>
+                </div>
+                <button type="button" id="utOpenRhinoBtn" class="btn btn-secondary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Rhino 中打开</span>
+                </button>
+              </div>
+
+              <p class="onboarding-desc">
+                此模型位于「模型」工作分区内。纳入版本管理后，ModelLedger 将自动记录第 1 版快照与视口缩略图，并支持后续图层对比、局部安全恢复与协作签出。
+              </p>
+
+              <form id="utTrackForm" class="stack-form onboarding-form">
+                <div class="form-row-2">
+                  <div class="form-field">
+                    <label for="utOwnerInput" class="field-label">记录人</label>
+                    <input type="text" id="utOwnerInput" class="input" required placeholder="例如：本机设计师" />
+                  </div>
+                  <div class="form-field">
+                    <label for="utMessageInput" class="field-label">第 1 版说明</label>
+                    <input type="text" id="utMessageInput" class="input" value="初始版本" placeholder="记录当前方案概况" required />
+                  </div>
+                </div>
+                <div class="form-actions-inline">
+                  <button type="submit" id="utTrackSubmitBtn" class="btn btn-primary">
+                    <svg class="icon icon-sm"><use href="#icon-plus" /></svg>
+                    <span>纳入版本管理</span>
+                  </button>
+                  <span id="utOfflineHint" class="field-hint text-warn hidden">需要开启 Rhino 8 后才能采集首版快照与缩略图。</span>
+                </div>
+              </form>
+            </section>
+          </div>
+
+          <!-- === Case C：阶段归档目录中的只读 .3dm 快照 === -->
+          <div id="detailArchivedModel" class="detail-case hidden">
+            <section class="card model-header-card">
+              <div class="model-header-left">
+                <div class="model-icon-box model-icon-archive">
+                  <svg class="icon"><use href="#icon-archive" /></svg>
+                </div>
+                <div class="model-header-info">
+                  <div class="model-title-row">
+                    <h2 id="amFileName">—</h2>
+                    <span id="amMilestoneBadge" class="mini-pill purple">阶段归档 · 只读快照</span>
+                    <span id="amVersionBadge" class="ver-badge hidden">封存版本 v1</span>
+                  </div>
+                  <div id="amMetaSub" class="model-meta-sub tabular-nums">—</div>
+                </div>
+              </div>
+              <div class="model-header-actions">
+                <button type="button" id="amJumpWorkingBtn" class="btn btn-secondary btn-sm hidden">
+                  <svg class="icon icon-xs"><use href="#icon-arrow-right" /></svg>
+                  <span>跳转到当前工作模型</span>
+                </button>
+                <button type="button" id="amOpenRhinoBtn" class="btn btn-primary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Rhino 中打开查看</span>
+                </button>
+              </div>
+            </section>
+
+            <div class="archived-detail-grid">
+              <section class="card preview-hero-card">
+                <div id="amPreviewStage" class="preview-stage" title="点击查看大图">
+                  <div class="preview-placeholder">
+                    <svg class="icon icon-lg"><use href="#icon-cube" /></svg>
+                    <span>暂无封存缩略图</span>
+                  </div>
+                </div>
+                <div class="preview-caption-bar">
+                  <div>
+                    <h3 id="amVersionMessage" class="preview-ver-title">—</h3>
+                    <p id="amVersionTime" class="preview-ver-sub">—</p>
+                  </div>
+                </div>
+              </section>
+
+              <div class="preview-side-col">
+                <section class="card">
+                  <div class="card-header compact">
+                    <h3>封存时概览</h3>
+                  </div>
+                  <div id="amStatsGrid" class="stats-grid"></div>
+                </section>
+                <section class="card">
+                  <div class="card-header compact">
+                    <div>
+                      <h3>封存时图层清单</h3>
+                      <p class="card-subtitle">离线可读的历史只读记录</p>
+                    </div>
+                  </div>
+                  <div id="amLayersList" class="cached-layers-list"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- === Case D：模型分区之外的 .3dm 文件 === -->
+          <div id="detailOutsideModel" class="detail-case hidden">
+            <section class="card notice-detail-card">
+              <div class="onboarding-head">
+                <div class="model-icon-box">
+                  <svg class="icon"><use href="#icon-cube" /></svg>
+                </div>
+                <div>
+                  <div class="model-title-row">
+                    <h2 id="omFileName">—</h2>
+                    <span class="mini-pill neutral">未在模型分区</span>
+                  </div>
+                  <p id="omFileMeta" class="card-subtitle tabular-nums">—</p>
+                </div>
+                <button type="button" id="omOpenRhinoBtn" class="btn btn-primary btn-sm">
+                  <svg class="icon icon-xs"><use href="#icon-external" /></svg>
+                  <span>在 Rhino 中打开</span>
+                </button>
+              </div>
+              <div class="banner banner-neutral">
+                <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+                <div class="banner-text">
+                  此模型位于「模型」工作分区之外，当前仅支持浏览与打开；如需版本追踪与局部恢复，请放入项目根目录的「模型」文件夹中。
+                </div>
+              </div>
+            </section>
+          </div>
+
