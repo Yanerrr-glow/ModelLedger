@@ -1,0 +1,113 @@
+{
+  "units": "Millimeters",
+  "layers": [
+    {
+      "id": "498f02f1-59fc-548c-932f-0fd9143c7226",
+      "index": 0,
+      "name": "入口",
+      "full_path": "入口",
+      "parent_layer_id": "00000000-0000-0000-0000-000000000000",
+      "object_count": 2
+    },
+    {
+      "id": "52ed183e-03bb-587c-b10d-af0255b3bb75",
+      "index": 1,
+      "name": "立面",
+      "full_path": "立面",
+      "parent_layer_id": "00000000-0000-0000-0000-000000000000",
+      "object_count": 3
+    }
+  ],
+  "layer_count": 2,
+  "object_count": 5,
+  "file_object_count": 5,
+  "block_definition_count": 0,
+  "objects": [
+    {
+      "id": "88fd2eea-1dba-566c-a882-2e4d1dbddfec",
+      "layer_id": "498f02f1-59fc-548c-932f-0fd9143c7226",
+      "bbox_min": [
+        -200.0,
+        -200.0,
+        0.0
+      ],
+      "bbox_max": [
+        0.0,
+        0.0,
+        3000.0
+      ],
+      "color": "#4682b4"
+    },
+    {
+      "id": "0a984820-1b57-53c9-bf52-39c867cf3d65",
+      "layer_id": "498f02f1-59fc-548c-932f-0fd9143c7226",
+      "bbox_min": [
+        2400.0,
+        -200.0,
+        0.0
+      ],
+      "bbox_max": [
+        2600.0,
+        0.0,
+        3000.0
+      ],
+      "color": "#4682b4"
+    },
+    {
+      "id": "ee65ef68-25d0-59e3-8d9a-e9c6913e8dc2",
+      "layer_id": "52ed183e-03bb-587c-b10d-af0255b3bb75",
+      "bbox_min": [
+        0.0,
+        0.0,
+        3600.0
+      ],
+      "bbox_max": [
+        1000.0,
+        180.0,
+        4600.0
+      ],
+      "color": "#cd5c5c"
+    },
+    {
+      "id": "0c9c7069-c35b-5111-83e5-288c919aae14",
+      "layer_id": "52ed183e-03bb-587c-b10d-af0255b3bb75",
+      "bbox_min": [
+        1800.0,
+        0.0,
+        3600.0
+      ],
+      "bbox_max": [
+        2800.0,
+        180.0,
+        4600.0
+      ],
+      "color": "#cd5c5c"
+    },
+    {
+      "id": "e47560dc-00e1-5a4b-a509-f0e1a7ea8b54",
+      "layer_id": "52ed183e-03bb-587c-b10d-af0255b3bb75",
+      "bbox_min": [
+        3600.0,
+        0.0,
+        3600.0
+      ],
+      "bbox_max": [
+        4600.0,
+        180.0,
+        4600.0
+      ],
+      "color": "#cd5c5c"
+    }
+  ],
+  "bounds": [
+    -200.0,
+    -200.0,
+    0.0,
+    4600.0,
+    180.0,
+    4600.0
+  ],
+  "preview_file": "v1.svg",
+  "preview_kind": "svg",
+  "sha256": "003424b391aaa3a1777163b1d04b553747699f4a7587f02052d59cef1b917989"
+}
