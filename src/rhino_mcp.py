@@ -71,7 +71,7 @@ class Server:
             if version not in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
                 version = "2025-06-18"
             return dict(reply, result={"protocolVersion": version, "capabilities": {"tools": {}},
-                                       "serverInfo": {"name": "modelledger-rhino", "version": "0.1.0a1"}})
+                                       "serverInfo": {"name": "modelledger-rhino", "version": "0.1.0a2"}})
         if method == "ping":
             return dict(reply, result={})
         if method == "tools/list":

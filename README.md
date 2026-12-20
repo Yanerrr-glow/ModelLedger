@@ -6,7 +6,7 @@
 
 在同一个 `.3dm` 文件上试方案、查改动，按图层找回需要的部分。
 
-![Version](https://img.shields.io/badge/version-0.1.0a1-orange)
+![Version](https://img.shields.io/badge/version-0.1.0a2-orange)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Python](https://img.shields.io/badge/python-3.12%2B-3776AB)
 ![Rhino](https://img.shields.io/badge/Rhino-8-801010)
@@ -52,7 +52,7 @@
 其余分步动图（连接 Rhino、纳入版本管理、切换预览旧版本、提交正式版本、对比图层改动、只恢复一个图层）已附在下方对应步骤中；想先不装 Rhino 体验界面，可直接跳到[离线试用](#离线试用)。
 
 > [!NOTE]
-> 当前为预发布版本 **`0.1.0a1`**，功能与接口仍会调整。目前仅在 **Windows + Python 3.12 + Rhino 8** 环境下完成验证。
+> 当前为预发布版本 **`0.1.0a2`**，功能与接口仍会调整。目前仅在 **Windows + Python 3.12 + Rhino 8** 环境下完成验证。
 
 ---
 
