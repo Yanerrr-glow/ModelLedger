@@ -9,12 +9,14 @@ if __package__:
     from .ledger_core import LedgerError, sha256, timestamp
     from .rhino_adapter import RhinoAdapter
     from .rhino_host import RhinoConnectionError
-    from .workspace_store import WorkspaceError, WorkspaceStore, read_json, write_json
+    from .workspace_store import WorkspaceError, WorkspaceStore, read_json
+    from .workspace_issues import WORKFLOW, WorkspaceIssues
 else:
     from ledger_core import LedgerError, sha256, timestamp
     from rhino_adapter import RhinoAdapter
     from rhino_host import RhinoConnectionError
-    from workspace_store import WorkspaceError, WorkspaceStore, read_json, write_json
+    from workspace_store import WorkspaceError, WorkspaceStore, read_json
+    from workspace_issues import WORKFLOW, WorkspaceIssues
 
 
 MAX_LIMIT = 100
@@ -38,11 +40,11 @@ def page(items, offset, limit):
             "next_offset": end if end < len(items) else None}
 
 
-def issue_summary(issue):
-    return {key: issue[key] for key in ("issue_id", "title", "status", "author", "created_at")}
-
-
 class AgentWorkspace(WorkspaceStore):
+    def __init__(self, root, rhino_port=10500, *, project=None):
+        self.issues = WorkspaceIssues(root, project)
+        super().__init__(self.issues.root, rhino_port)
+
     def _issue_file(self):
         return self._internal("issues.json")
 
@@ -58,14 +60,11 @@ class AgentWorkspace(WorkspaceStore):
             pass
         raise WorkspaceError(409, "议题存储文件格式无效", "INVALID_ISSUE_STORE")
 
-    @staticmethod
-    def _issue(data, issue_id):
-        issue = data["issues"].get(issue_id)
-        if issue is None:
-            raise WorkspaceError(404, f"找不到议题 {issue_id}")
-        return issue
-
     def context(self, offset, limit):
+        if not self._internal("project.json").exists() and self.issues.available():
+            return {"project": {"name": self.issues.project, "root": str(self.root), "zones": {}},
+                    "models": page([], offset, limit), "active_checkouts": page([], offset, limit),
+                    "issues": self.issue_list(offset, limit)}
         with self._locked() as project:
             models = []
             checkouts = []
@@ -74,12 +73,12 @@ class AgentWorkspace(WorkspaceStore):
                 models.append({**model, "head_version": state["head"]})
                 checkouts.extend({**row, "model_id": model_id, "rel_path": model["rel_path"]}
                                  for row in state["checkouts"])
-            issues = self._read_issues()["issues"].values()
+            issues = self._issue_page(offset, limit, True)
             return {"project": {"name": project["name"], "root": str(self.root),
                                 "zones": project["zones"]},
                     "models": page(models, offset, limit),
                     "active_checkouts": page(checkouts, offset, limit),
-                    "issues": page(list(map(issue_summary, issues)), offset, limit)}
+                    "issues": issues}
 
     @staticmethod
     def _registered_model(project, model_id):
@@ -87,6 +86,16 @@ class AgentWorkspace(WorkspaceStore):
         if model is None:
             raise WorkspaceError(404, f"找不到受管模型 {model_id}", "INVALID_REFERENCE")
         return model
+
+    def checkpoint(self, model_id, owner, request_id, message, session=None, draft=None):
+        for field, value in (("owner", owner), ("message", message), ("request_id", request_id)):
+            required_text(field, value)
+        with self._locked() as project:
+            row = self._registered_model(project, model_id)
+            path = self._file(row["rel_path"], "model")
+            ledger = self._ledger(model_id)
+            self._finish_pending_edit(ledger)
+            return ledger.checkpoint(path, owner, request_id, message, session=session, draft=draft)
 
     def model_versions(self, model_id, offset, limit):
         with self._locked() as project:
@@ -98,25 +107,42 @@ class AgentWorkspace(WorkspaceStore):
         required_text("title", title)
         required_text("body", body)
         required_text("author", author)
-        with self._locked():
-            data = self._read_issues()
-            issues = data["issues"]
-            issue_id = f"{len(issues) + 1:04d}"
-            issue = {"issue_id": issue_id, "title": title, "body": body, "author": author,
-                     "status": "open", "created_at": timestamp(), "references": [], "comments": []}
-            issues[issue_id] = issue
-            write_json(self._issue_file(), data)
-            return issue
+        self._reject_nested_archive()
+        return self.issues.create(title, body, author)
 
-    def issue_list(self, offset, limit):
-        with self._locked():
-            return page(list(map(issue_summary, self._read_issues()["issues"].values())), offset, limit)
+    def _issue_page(self, offset, limit, include_closed):
+        shared = self.issues
+        legacy_ids = self._read_issues()["issues"].keys()
+        imported = {doc.model_data()["legacy"] for doc in shared.documents()} if legacy_ids else set()
+        return {**page(shared.list(include_closed), offset, limit), "project": shared.project,
+                "legacy_count": len(legacy_ids - imported)}
+
+    def issue_list(self, offset, limit, include_closed=True):
+        self._reject_nested_archive()
+        if not self.root.is_dir():
+            raise WorkspaceError(404, "找不到项目目录")
+        return self._issue_page(offset, limit, include_closed)
 
     def issue_show(self, issue_id, offset, limit):
+        issue = self.issues.show(issue_id)
+        return {**issue, "references": page(issue["references"], offset, limit),
+                "comments": page(issue["comments"], offset, limit)}
+
+    def issue_workflow(self, action, issue_id, fields):
+        self._reject_nested_archive()
+        return self.issues.workflow(action, issue_id, fields)
+
+    def issue_projects(self):
+        return {"items": WorkspaceIssues.projects(self.issues.workspace)}
+
+    def issue_import_legacy(self):
+        shared = self.issues
         with self._locked():
-            issue = self._issue(self._read_issues(), issue_id)
-            return {**issue, "references": page(issue["references"], offset, limit),
-                    "comments": page(issue["comments"], offset, limit)}
+            mapping = {}
+            for legacy_id, legacy in sorted(self._read_issues()["issues"].items()):
+                issue = shared.create(legacy["title"], legacy["body"], legacy["author"], legacy)
+                mapping[legacy_id] = issue["issue_id"]
+            return {"mapping": mapping}
 
     def _reference_snapshots(self, project, reference, adapter=None):
         model_id = reference["model_id"]
@@ -135,16 +161,15 @@ class AgentWorkspace(WorkspaceStore):
         if layer is not None:
             required_text("layer", layer)
         with self._locked() as project:
-            data = self._read_issues()
-            issue = self._issue(data, issue_id)
+            shared = self.issues
+            issue = shared.show(issue_id)
             refs = issue["references"]
             binding = {"model_id": model_id, "old_version": old_version,
                        "new_version": new_version, "container": layer}
             _, _, old_hash, new_hash = self._reference_snapshots(project, binding)
             reference = {**binding, "reference_id": f"r{len(refs) + 1}", "created_at": timestamp(),
                          "old_sha256": old_hash, "new_sha256": new_hash}
-            refs.append(reference)
-            write_json(self._issue_file(), data)
+            shared.add_model_comment(issue_id, "reference", reference)
             return reference
 
     @staticmethod
@@ -161,8 +186,8 @@ class AgentWorkspace(WorkspaceStore):
                    "request_id": required_text("request-id", request_id),
                    "requested_reference_id": reference_id}
         with self._locked():
-            data = self._read_issues()
-            issue = self._issue(data, issue_id)
+            shared = self.issues
+            issue = shared.show(issue_id)
             comments = issue["comments"]
             for comment in comments:
                 if comment["request_id"] == request_id:
@@ -172,13 +197,20 @@ class AgentWorkspace(WorkspaceStore):
             ref = self._reference(issue, reference_id)
             comment = {**payload, "comment_id": f"c{len(comments) + 1}", "created_at": timestamp(),
                        "reference_id": ref["reference_id"] if ref else None}
-            comments.append(comment)
-            write_json(self._issue_file(), data)
+            shared.add_model_comment(issue_id, "review", comment, self._review_basis(ref, issue_id))
             return comment
+
+    @staticmethod
+    def _review_basis(ref, issue_id):
+        if ref is None:
+            return f"议题 #{issue_id} 背景（未绑定模型版本）"
+        layer = f"，图层 {json.dumps(ref['container'], ensure_ascii=False)}" if ref["container"] else ""
+        return (f"模型引用 {ref['reference_id']}，{ref['model_id']}，"
+                f"{ref['old_version']} ({ref['old_sha256']}) → {ref['new_version']} ({ref['new_sha256']}){layer}")
 
     def issue_diff(self, issue_id, reference_id, layer):
         with self._locked() as project:
-            issue = self._issue(self._read_issues(), issue_id)
+            issue = self.issues.show(issue_id)
             ref = self._reference(issue, reference_id)
             if ref is None:
                 return {"status": "needs_reference", "issue_id": issue_id}
@@ -227,21 +259,36 @@ def pagination(command):
     command.add_argument("--limit", type=int, default=20)
 
 
+def project_option(parser):
+    parser.add_argument("-p", "--project", default=argparse.SUPPRESS,
+                        help="工作区议题默认 _工作区，也可指定项目名或路径")
+
+
 def parse_args(argv=None):
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--port", type=int, default=10500)
+    project_option(parser)
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("project-init")
     init.add_argument("--name", required=True)
     pagination(commands.add_parser("context"))
+    point = commands.add_parser("checkpoint")
+    point.add_argument("model_id")
+    for field in ("owner", "request-id", "message", "session", "draft"):
+        point.add_argument("--" + field, required=field not in ("draft", "session"))
     versions = commands.add_parser("model-versions")
     versions.add_argument("model_id")
     pagination(versions)
     create = commands.add_parser("issue-create")
     for field in ("title", "body", "author"):
         create.add_argument(f"--{field}", required=True)
-    pagination(commands.add_parser("issue-list"))
+    listing = commands.add_parser("issue-list")
+    pagination(listing)
+    closed = listing.add_mutually_exclusive_group()
+    closed.add_argument("--open-only", dest="include_closed", action="store_false")
+    closed.add_argument("--all", dest="include_closed", action="store_true")
+    listing.set_defaults(include_closed=False)
     show = commands.add_parser("issue-show")
     show.add_argument("issue_id")
     pagination(show)
@@ -260,7 +307,34 @@ def parse_args(argv=None):
     diff.add_argument("issue_id")
     diff.add_argument("--reference", dest="reference_id")
     diff.add_argument("--layer")
+    workflow = commands.add_parser("issue-workflow", help="运行 ModelLedger 的原生议题操作")
+    workflow.add_argument("action_name", choices=WORKFLOW)
+    workflow.add_argument("issue_id")
+    workflow.add_argument("--fields", default="{}", metavar="JSON")
+    workflow.add_argument("--body-file", type=Path)
+    direct = {key: rule for _, schema in WORKFLOW.values() for key, rule in schema.items()}
+    for key, rule in direct.items():
+        kwargs = {"action": "store_true"} if rule is True else {}
+        workflow.add_argument(f"--{key}", default=argparse.SUPPRESS, **kwargs)
+    commands.add_parser("issue-import-legacy", help="将旧 JSON 议题导入工作区，返回编号映射")
+    commands.add_parser("issue-projects", help="列出工作区内有议题的项目及未关闭数")
+    for name, command in commands.choices.items():
+        if name.startswith("issue-"):
+            project_option(command)
     args = vars(parser.parse_args(argv))
+    if args["action"] == "issue-workflow":
+        try:
+            args["fields"] = json.loads(args["fields"])
+            if not isinstance(args["fields"], dict):
+                raise ValueError
+        except ValueError as exc:
+            raise WorkspaceError(400, "--fields 需要一个 JSON 对象", "INVALID_ARGUMENTS") from exc
+        for key in direct:
+            dest = key.replace("-", "_")
+            if dest in args:
+                args["fields"][key] = args.pop(dest)
+        if body_file := args.pop("body_file"):
+            args["fields"]["body"] = body_file.read_text(encoding="utf-8-sig")
     if not 1 <= args["port"] <= 65535:
         raise WorkspaceError(400, "port 须介于 1 和 65535 之间", "INVALID_ARGUMENTS")
     return args
@@ -271,12 +345,17 @@ def main(argv=None):
     try:
         args = parse_args(argv)
         action = args.pop("action").replace("-", "_")
-        workspace = AgentWorkspace(args.pop("workspace").resolve(), args.pop("port"))
+        root = args.pop("workspace")
+        port = args.pop("port")
+        project = args.pop("project", None)
+        workspace = AgentWorkspace(root, port, project=None if action == "issue_projects" else project)
+        if action == "issue_workflow":
+            args["action"] = args.pop("action_name")
         operation = workspace.init_workspace if action == "project_init" else getattr(workspace, action)
         output = {"ok": True, "result": operation(**args)}
         exit_code = 0
     except WorkspaceError as exc:
-        output = {"ok": False, "error": {"code": exc.code.lower(), "message": str(exc)}}
+        output = {"ok": False, "error": {"code": exc.code.lower(), "message": str(exc), **exc.details}}
         exit_code = 2 if exc.code == "INVALID_ARGUMENTS" else 1
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         output = {"ok": False, "error": {"code": "operation_failed", "message": str(exc)}}

@@ -10,7 +10,7 @@ if __package__:
     from . import gh_archive
     from .ledger_core import sha256, timestamp
     from .workspace_archives import WorkspaceArchivesMixin
-    from .workspace_models import WorkspaceModelsMixin
+    from .workspace_models import MODEL_STATUS_ERRORS, WorkspaceModelsMixin, model_status_error
     from .workspace_scripts import WorkspaceScriptsMixin
     from .workspace_common import (
         IGNORED, IGNORED_SUFFIXES, IMAGES, INTERNAL, LEGACY_ZONES, MAX_TEXT, MODEL_ID, NAME_INVALID,
@@ -23,7 +23,7 @@ else:
     import gh_archive
     from ledger_core import sha256, timestamp
     from workspace_archives import WorkspaceArchivesMixin
-    from workspace_models import WorkspaceModelsMixin
+    from workspace_models import MODEL_STATUS_ERRORS, WorkspaceModelsMixin, model_status_error
     from workspace_scripts import WorkspaceScriptsMixin
     from workspace_common import (
         IGNORED, IGNORED_SUFFIXES, IMAGES, INTERNAL, LEGACY_ZONES, MAX_TEXT, MODEL_ID, NAME_INVALID,
@@ -65,7 +65,7 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
                     raise WorkspaceError(409, "里程碑归档为只读，不能在归档中创建或打开工作空间")
 
     @contextmanager
-    def _locked(self, *, initializing=False):
+    def _locked(self, *, initializing=False, recover=True):
         self._reject_nested_archive()
         if initializing:
             if self.root.exists() and not self.root.is_dir():
@@ -88,7 +88,8 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
                     self._validate_project(project)
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise WorkspaceError(400, "工作空间 project.json 无效") from exc
-                self._recover(project)
+                if recover:
+                    self._recover(project)
                 yield project
 
     def _missing_project(self):
@@ -152,7 +153,7 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
 
     def workspace_summary(self):
         with self._locked() as project:
-            return self._summary(project, self._model_states(project))
+            return self._summary(project, self._catalog_models(project["models"]))
 
     @staticmethod
     def _milestone(project, folder):
@@ -171,9 +172,8 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
                 return key, None
         return "other", None
 
-    def _summary(self, project, models, scripts=None):
-        if scripts is None:
-            scripts = self._script_states(project)
+    @staticmethod
+    def _checkout_summary(model, state):
         checkouts = [
             {"model_id": model["model_id"], "model_rel_path": model["rel_path"],
              "model_path": model["rel_path"],
@@ -182,15 +182,42 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
              "base_version": row["baseline"], "created_at": row["created_at"], "work_copy": row["work_copy"],
              "container_id": row["container_id"], "scope": row["scope"], "scope_items": row["scope_items"],
              "includes_structure": row["includes_structure"]}
-            for model in models.values() for row in model["state"]["checkouts"]
+            for row in state["checkouts"]
         ]
+        if not all(isinstance(row["created_at"], str) for row in checkouts):
+            raise ValueError("签出记录时间无效")
+        return checkouts
+
+    def _catalog_models(self, registered):
+        models = {}
+        for model_id, entry in registered.items():
+            try:
+                models[model_id] = self._model_state(entry)
+            except MODEL_STATUS_ERRORS as exc:
+                models[model_id] = {**entry, "status_error": model_status_error(exc)}
+        return models
+
+    def _summary(self, project, models, scripts=None):
+        if scripts is None:
+            scripts = self._script_states(project)
+        checkouts = [row for model in models.values() for row in model.get("workspace_checkouts", [])]
         checkouts.sort(key=lambda row: row["created_at"], reverse=True)
+        model_warnings = []
+        for model in models.values():
+            if "status_error" in model:
+                warning = {"status_error": model["status_error"]}
+            elif recovery_warning := model["state"].get("recovery_warning"):
+                warning = {"recovery_warning": recovery_warning}
+            else:
+                continue
+            model_warnings.append({"model_id": model["model_id"], "rel_path": model["rel_path"], **warning})
         milestones = sorted(project["milestones"], key=lambda row: row["created_at"], reverse=True)
         return {"root": str(self.root), "name": project["name"], "created_at": project["created_at"],
                 "zones": project["zones"], "tracked_model_count": len(models),
-                "dirty_model_count": sum(model["dirty"] for model in models.values()),
+                "dirty_model_count": sum(model.get("dirty") is True for model in models.values()),
                 "tracked_script_count": len(scripts), "dirty_script_count": sum(row["dirty"] for row in scripts.values()),
                 "active_checkout_count": len(checkouts), "active_checkouts": checkouts,
+                "model_warnings": model_warnings,
                 "milestone_count": len(milestones), "milestones": list(map(milestone_summary, milestones))}
 
     @staticmethod
@@ -199,7 +226,7 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
 
     @staticmethod
     def _missing(models, directory):
-        return [model for model in models.values() if not model["exists"]
+        return [model for model in models.values() if model.get("exists") is False
                 and path_key(model["rel_path"].rpartition("/")[0]) == path_key(directory)]
 
     @staticmethod
@@ -213,7 +240,7 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
         if not missing:
             return []
         digest = sha256(path)
-        matches = [model for model in missing if any(row["sha256"] == digest
+        matches = [model for model in missing if any(row.get("sha256") == digest
                                                      for row in model["state"]["versions"])]
         candidates = []
         for item in matches or missing:
@@ -235,13 +262,18 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
             model = self._registered(models, relative)
             details = {"trackable": zone == "models", "tracked": model is not None,
                        "in_milestone": milestone is not None, "rename_candidates": []}
-            if model:
+            if model and "status_error" in model:
+                details.update(model_id=model["model_id"], status_error=model["status_error"])
+            elif model:
                 ledger, state = model["ledger"], model["state"]
-                head = self._version_view(ledger, head_record(state))
+                head = self._version_view(ledger, model["head"])
                 entry["preview_url"] = head["preview_url"]
                 details.update(model_id=model["model_id"], head=state["head"], head_message=head["message"],
-                               version_count=len(state["versions"]), dirty=model["dirty"],
+                               version_count=sum(v["kind"] == "version" for v in state["versions"]),
+                               dirty=model["dirty"],
                                checkouts=state["checkouts"], pending_restore_count=len(self._pending(ledger)))
+                if recovery_warning := state.get("recovery_warning"):
+                    details["recovery_warning"] = recovery_warning
             elif milestone:
                 details.update(self._archived_view(project, milestone, relative))
                 entry["preview_url"] = details["archived_preview_url"]
@@ -262,7 +294,7 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
             if not folder.is_dir():
                 raise WorkspaceError(404, "找不到所选目录")
             zone, milestone = self._zone(project, rel_path)
-            models = self._model_states(project)
+            models = self._catalog_models(project["models"])
             scripts = self._script_states(project)
             workspace = self._summary(project, models, scripts)
             missing = self._missing(models, rel_path) if zone == "models" else []
@@ -362,6 +394,19 @@ class WorkspaceStore(WorkspaceModelsMixin, WorkspaceScriptsMixin, WorkspaceArchi
             stage = self._internal(entry["stage"])
             if stage.is_dir():
                 shutil.rmtree(stage)
+        elif operation == "switch":
+            model = project["models"][entry["model_id"]]
+            working = self._path(model["rel_path"])
+            ledger = self._ledger(model["model_id"])
+            with ledger._locked():
+                state = ledger._read()
+                if state["head"] == entry["previous"] and sha256(working) == entry["digest"]:
+                    target = state["versions"][entry["target"]]
+                    if target["sha256"] != entry["digest"] or state["checkouts"]:
+                        raise WorkspaceError(409, "切换中断，请核对工作文件和签出状态")
+                    state["head"] = target["version_id"]
+                    state.pop("draft", None)
+                    ledger._save(state)
         elif operation == "restore":
             model = project["models"][entry["model_id"]]
             ledger = self._ledger(model["model_id"])

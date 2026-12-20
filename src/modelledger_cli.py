@@ -27,6 +27,13 @@ def parse_args():
     record.add_argument("--owner", default="本机设计师")
     record.add_argument("--request-id", required=True)
     record.add_argument("--message", required=True)
+    point = commands.add_parser("checkpoint")
+    point.add_argument("source", type=Path, nargs="?")
+    point.add_argument("--owner", default="本机设计师")
+    point.add_argument("--request-id", required=True)
+    point.add_argument("--message", required=True)
+    point.add_argument("--session")
+    point.add_argument("--draft")
     commands.add_parser("status")
     checkout = commands.add_parser("checkout")
     expand = commands.add_parser("expand")
@@ -54,10 +61,13 @@ def execute(args):
         return ledger.init(args.source.resolve(strict=True), args.owner, args.message)
     if args.action == "status":
         return ledger.status()
-    if args.action == "record":
+    if args.action in ("checkpoint", "record"):
         source = args.source or ledger.status()["working_file"]
         if not source:
             raise ValueError("请指定要存档的模型文件")
+        if args.action == "checkpoint":
+            return ledger.checkpoint(Path(source), args.owner, args.request_id, args.message,
+                                     session=args.session, draft=args.draft)
         return ledger.record(Path(source), args.owner, args.request_id, args.message)
     if args.action == "checkout":
         return ledger.checkout(args.owner, args.containers, include_structure=args.structure)

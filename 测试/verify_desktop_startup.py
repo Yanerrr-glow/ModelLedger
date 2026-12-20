@@ -37,6 +37,35 @@ class ExplorerDispatchTests(unittest.TestCase):
         )
 
 
+class DesktopLifecycleTests(unittest.TestCase):
+    def test_suspended_page_survives_without_process_handle(self):
+        with patch.object(desktop.time, "monotonic", return_value=0) as clock:
+            tracker = desktop.LifecycleTracker()
+            tracker.ping("app")
+            clock.return_value = 86400
+            self.assertFalse(tracker.should_exit())
+            tracker.bye("unknown")
+            self.assertFalse(tracker.should_exit())
+
+    def test_reload_and_last_window_close(self):
+        with patch.object(desktop.time, "monotonic", return_value=0) as clock:
+            tracker = desktop.LifecycleTracker()
+            tracker.ping("first")
+            tracker.ping("second")
+            tracker.bye("first")
+            clock.return_value = 86400
+            self.assertFalse(tracker.should_exit())
+            tracker.bye("second")
+            clock.return_value += 4
+            self.assertFalse(tracker.should_exit())
+            tracker.ping("reloaded")
+            clock.return_value += 86400
+            self.assertFalse(tracker.should_exit())
+            tracker.bye("reloaded")
+            clock.return_value += tracker.CLOSE_GRACE
+            self.assertTrue(tracker.should_exit())
+
+
 class DesktopStartupTests(unittest.TestCase):
     keep_temp = False
 

@@ -1,0 +1,136 @@
+<!-- ==================== 视图 4：项目议题 ==================== -->
+<section id="viewIssues" class="view-page hidden">
+  <div class="page-container">
+    <div class="page-header-bar">
+      <div>
+        <h2>议题</h2>
+        <p id="issueSource" class="card-subtitle">项目 issues/ 中的议题、讨论与决定记录</p>
+      </div>
+      <div class="page-header-actions">
+        <label class="checkbox-row issue-closed-toggle">
+          <input type="checkbox" id="issueIncludeClosed" />
+          <span>包含已关闭</span>
+        </label>
+        <button type="button" id="issueRefresh" class="icon-btn" title="刷新议题">
+          <svg class="icon icon-sm"><use href="#icon-refresh" /></svg>
+        </button>
+        <button type="button" id="issueImport" class="btn btn-secondary btn-sm hidden">导入旧议题</button>
+        <button type="button" id="issueNew" class="btn btn-primary btn-sm">
+          <svg class="icon icon-xs"><use href="#icon-plus" /></svg>
+          <span>新建议题</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="issueStatus" class="banner banner-info hidden" role="status">
+      <svg class="icon icon-sm"><use href="#icon-info" /></svg>
+      <div id="issueStatusText" class="banner-text"></div>
+      <button type="button" id="issueStatusClose" class="icon-btn issue-banner-close" title="关闭提示">
+        <svg class="icon icon-xs"><use href="#icon-close" /></svg>
+      </button>
+    </div>
+
+    <form id="issueCreateForm" class="card card-elevated hidden">
+      <div class="card-header compact">
+        <div>
+          <h3>新建议题</h3>
+          <p class="card-subtitle">写入项目 issues/open/，编号自动分配</p>
+        </div>
+        <button type="button" id="issueCreateCancel" class="icon-btn" title="取消">
+          <svg class="icon icon-sm"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <div class="issue-field-grid">
+        <label class="form-field">
+          <span class="field-label">标题</span>
+          <input class="input" name="title" required placeholder="用一句话说明要解决的问题" />
+        </label>
+        <label class="form-field">
+          <span class="field-label">署名</span>
+          <input class="input" name="author" required placeholder="你的名字" />
+        </label>
+        <label class="form-field issue-wide">
+          <span class="field-label">背景</span>
+          <textarea class="textarea" name="body" rows="4" required placeholder="现状、问题与期望结果"></textarea>
+        </label>
+      </div>
+      <div class="issue-form-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-issue-cancel>取消</button>
+        <button type="submit" class="btn btn-primary btn-sm">创建议题</button>
+      </div>
+    </form>
+
+    <div class="issue-split">
+      <aside class="card issue-sidebar">
+        <div class="issue-sidebar-head">
+          <span class="issue-sidebar-title">议题列表</span>
+          <span id="issueCount" class="count-pill tabular-nums">0</span>
+        </div>
+        <div id="issueList" class="issue-list" aria-label="项目议题"></div>
+        <div id="issuePager" class="issue-pager hidden">
+          <button id="issueListPrev" type="button" class="btn btn-secondary btn-xs" disabled>
+            <svg class="icon icon-xs"><use href="#icon-arrow-left" /></svg>
+            <span>上一页</span>
+          </button>
+          <span id="issuePageLabel" class="issue-pager-label tabular-nums"></span>
+          <button id="issueListNext" type="button" class="btn btn-secondary btn-xs" disabled>
+            <span>下一页</span>
+            <svg class="icon icon-xs"><use href="#icon-arrow-right" /></svg>
+          </button>
+        </div>
+      </aside>
+
+      <div class="issue-main">
+        <div id="issueEmpty" class="card empty-gate">
+          <div class="empty-gate-icon">
+            <svg class="icon icon-lg"><use href="#icon-file-text" /></svg>
+          </div>
+          <h3>选择一个议题</h3>
+          <p>从左侧列表打开议题，查看复审视图、发表评论或推进决定、实施与验收。</p>
+        </div>
+
+        <article id="issueDetail" class="card issue-detail hidden">
+          <header class="issue-detail-head">
+            <div class="issue-detail-badges">
+              <span id="issueNumber" class="ver-badge"></span>
+              <span id="issueStatusPill" class="mini-pill neutral"></span>
+            </div>
+            <h2 id="issueHeading"></h2>
+            <p id="issueMeta" class="card-subtitle"></p>
+          </header>
+
+          <div id="issueModelLinks"></div>
+
+          <section id="issueOutput" class="issue-output">
+            <div class="issue-output-head">
+              <span id="issueOutputTitle" class="issue-output-title">复审短视图</span>
+              <div id="issueReviewPages" class="issue-pager-inline hidden">
+                <button id="issueReviewPrev" type="button" class="icon-btn" title="上一页意见">
+                  <svg class="icon icon-xs"><use href="#icon-arrow-left" /></svg>
+                </button>
+                <span id="issueReviewLabel" class="issue-pager-label tabular-nums"></span>
+                <button id="issueReviewNext" type="button" class="icon-btn" title="下一页意见">
+                  <svg class="icon icon-xs"><use href="#icon-arrow-right" /></svg>
+                </button>
+              </div>
+            </div>
+            <div id="issueText" class="markdown-body issue-text" tabindex="0"></div>
+          </section>
+
+          <div id="issueWorkflow" class="issue-action-panel hidden">
+            <form id="issueActionForm">
+              <div class="issue-action-bar">
+                <label class="form-field issue-action-select">
+                  <span class="field-label">议题操作</span>
+                  <select id="issueAction" class="select"></select>
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm">执行</button>
+              </div>
+              <div id="issueActionFields" class="issue-field-grid"></div>
+            </form>
+          </div>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>

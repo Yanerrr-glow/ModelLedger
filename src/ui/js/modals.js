@@ -2,8 +2,8 @@ import { apiRequest } from "./api.js";
 import { collectWorkspaceModels, collectWorkspaceScripts } from "./archive.js";
 import { openFileDetail } from "./file-detail.js";
 import {
-  checkoutScopeItemLabel, getCheckoutLocks, getCheckoutScopeItems, getLatestCachedLayersFromDetail,
-  loadAllCheckoutsView, renderCheckoutLayerOptions, renderCheckoutScope,
+  checkoutScopeItemLabel, getCheckoutLocks, getCheckoutScopeItems,
+  loadAllCheckoutsView, loadLatestVersionLayers, renderCheckoutLayerOptions, renderCheckoutScope,
   renderCheckoutStructureOption,
 } from "./model-checkout.js";
 import { renderTrackedModelDetail } from "./model-detail.js";
@@ -66,10 +66,10 @@ import { loadDirectory } from "./workspace-tree.js";
     const st = d.status || {};
     dom.recordModelHint.innerHTML = `
       <div><strong>${isScript ? "目标脚本" : "目标模型"}：</strong>${escapeHtml(d.name || baseName(d.rel_path))}</div>
-      <div><strong>当前最新：</strong>${escapeHtml(st.head || "v1")} · <strong>路径：</strong>${escapeHtml(d.rel_path)}</div>
+      <div><strong>当前位置：</strong>${escapeHtml(st.head || "v1")} · <strong>路径：</strong>${escapeHtml(d.rel_path)}</div>
     `;
     dom.recordOwnerInput.value = getRememberedOwner();
-    dom.recordMessageInput.value = "";
+    dom.recordMessageInput.value = isScript ? "" : (st.draft || "");
     dom.recordMessageInput.placeholder = isScript
       ? "例如：调整开窗密度至 0.52，优化表皮分组逻辑"
       : "例如：微调南立面窗框韵律，增加入口雨棚";
@@ -102,10 +102,10 @@ import { loadDirectory } from "./workspace-tree.js";
       dom.applyRestoreSummary.innerHTML = `
         <div><strong>目标模型：</strong>${escapeHtml(detail.name || baseName(detail.rel_path))}</div>
         <div><strong>恢复内容：</strong>将「${escapeHtml(pr.layer_name || "所选图层")}」恢复至 ${escapeHtml(pr.source_version || "旧版本")}</div>
-        <div><strong>原文件状态：</strong>${isDirty ? "有未提交修改（将先自动创建备份版本）" : "与最新版一致"}</div>
+        <div><strong>原文件状态：</strong>${isDirty ? "有未提交修改（将先建立检查点）" : "与当前节点一致"}</div>
       `;
       dom.applyRestoreSafetyNote.textContent =
-        "安全保障：若当前原模型存在未提交修改，系统会先自动备份当前状态为一个独立版本，再安全替换原文件并记录恢复后的新版本。";
+        "安全保障：若当前原模型存在未提交修改，系统会先建立检查点，再安全替换原文件并记录恢复后的新版本。";
     }
     dom.applyRestoreOwnerInput.value = getRememberedOwner();
     openModal("applyRestoreModal");
@@ -183,13 +183,16 @@ import { loadDirectory } from "./workspace-tree.js";
     try {
       const detail = await apiRequest(`/api/ws/model/detail?ws=${encodeURIComponent(target.ws)}&path=${encodeURIComponent(modelPath)}`);
       if (state.modalContext.expandCheckoutTarget !== target) return;
+      if (detail.status_error) throw new Error(detail.status_error);
       const checkouts = detail.status?.checkouts || [];
       const current = checkouts.find((item) => item.checkout_id === checkout.checkout_id);
       if (!current) throw new Error("此签出已结束。请关闭弹窗并刷新签出列表。");
       target.checkout = current;
       dom.expandCheckoutSummary.innerHTML = renderCheckoutSummary(target);
       const locks = getCheckoutLocks(checkouts);
-      renderCheckoutLayerOptions(dom.expandCheckoutLayerList, getLatestCachedLayersFromDetail(detail), locks, current.checkout_id);
+      const layers = await loadLatestVersionLayers(detail, target.ws);
+      if (state.modalContext.expandCheckoutTarget !== target) return;
+      renderCheckoutLayerOptions(dom.expandCheckoutLayerList, layers || [], locks, current.checkout_id);
       renderCheckoutStructureOption(dom.expandCheckoutStructureInput, dom.expandCheckoutStructureBadge, locks.structure, current.checkout_id);
       dom.expandCheckoutPicker.classList.remove("hidden");
     } catch (err) {

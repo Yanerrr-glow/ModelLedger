@@ -12,11 +12,16 @@ SAMPLES_DIR = SOURCE_CHECKOUT / "数据" / "public" if SOURCE_CHECKOUT else SOUR
 
 
 def state_directory():
+    if SOURCE_CHECKOUT and not os.environ.get("MODELLEDGER_STATE_DIR"):
+        return SOURCE_CHECKOUT / "temp"
+    return user_state_directory()
+
+
+def user_state_directory():
+    """Preferences shared by the source checkout, installed app and MCP processes."""
     override = os.environ.get("MODELLEDGER_STATE_DIR")
     if override:
         return Path(override).expanduser().resolve()
-    if SOURCE_CHECKOUT:
-        return SOURCE_CHECKOUT / "temp"
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         return base / "ModelLedger"

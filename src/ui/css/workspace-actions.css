@@ -212,6 +212,7 @@
   flex-wrap: wrap;
   gap: 4px 8px;
   padding: 8px 10px;
+  padding-left: calc(10px + var(--layer-depth, 0) * 22px);
   cursor: pointer;
 }
 

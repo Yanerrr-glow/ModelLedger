@@ -175,59 +175,41 @@ def clear_instance():
 
 
 class LifecycleTracker:
-    """Tracks browser window pings/unload so the server exits cleanly when closed."""
+    """Only an explicit departure of the last page can stop the service."""
+
+    CLOSE_GRACE = 5.0
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.active_clients = {}
+        self.active_clients = set()
         self.seen_client = False
         self.last_bye_at = None
-        self.last_activity_at = time.monotonic()
 
     def ping(self, client_id):
-        now = time.monotonic()
         with self.lock:
             self.seen_client = True
             self.last_bye_at = None
-            self.last_activity_at = now
-            self.active_clients[client_id or "default"] = now
+            self.active_clients.add(client_id or "default")
 
     def bye(self, client_id):
-        now = time.monotonic()
         with self.lock:
-            self.active_clients.pop(client_id or "default", None)
+            key = client_id or "default"
+            if key not in self.active_clients:
+                return
+            self.active_clients.remove(key)
             if not self.active_clients:
-                self.last_bye_at = now
+                self.last_bye_at = time.monotonic()
 
     def has_seen_client(self):
         with self.lock:
             return self.seen_client
 
-    def should_exit(self, *, browser_process_alive=False):
-        now = time.monotonic()
+    def should_exit(self):
+        # Explorer dispatch returns no process handle. A suspended page may
+        # stop sending requests indefinitely while its window is still open.
         with self.lock:
-            if not self.seen_client:
-                return False
-            if self.active_clients:
-                # While the dedicated Chrome/Edge app process is still alive, NEVER
-                # kill the server due to background tab timer throttling (Chrome
-                # throttles setInterval after ~5 min in background).
-                if browser_process_alive:
-                    return False
-                # Only in fallback (system default browser) mode, drop truly dead tabs
-                # after a generous 10-minute inactivity window.
-                stale = [cid for cid, ts in self.active_clients.items() if now - ts > 600.0]
-                for cid in stale:
-                    self.active_clients.pop(cid, None)
-                if self.active_clients:
-                    return False
-            # Explicit window-close beacon (pagehide/beforeunload) with 2.5s grace
-            # so F5 / Ctrl+R reloads seamlessly without killing the server.
-            if self.last_bye_at is not None and (now - self.last_bye_at) >= 2.5:
-                return True
-            if not browser_process_alive and (now - self.last_activity_at) >= 600.0:
-                return True
-            return False
+            return (not self.active_clients and self.last_bye_at is not None
+                    and time.monotonic() - self.last_bye_at >= self.CLOSE_GRACE)
 
 
 class DesktopHandler(Handler):
@@ -455,7 +437,7 @@ def run_desktop(port=18765, rhino_port=10500, workspace=None, state_file=None):
     try:
         write_instance(chosen_port, url)
         log_line(f"Started ModelLedger desktop server at {url} (pid={os.getpid()})")
-        proc, browser = open_app_window(url, lifecycle=lifecycle)
+        _, browser = open_app_window(url, lifecycle=lifecycle)
         write_instance(chosen_port, url, browser or "manual")
         if browser is None:
             show_manual_browser_window(url, lifecycle, integrity_rid=integrity_rid)
@@ -465,13 +447,13 @@ def run_desktop(port=18765, rhino_port=10500, workspace=None, state_file=None):
         log_line(f"Workbench page connected via {browser or 'manual'}: {url}")
 
         while server_thread.is_alive():
-            browser_alive = proc is not None and proc.poll() is None
-            if lifecycle.should_exit(browser_process_alive=browser_alive):
-                log_line("Browser window closed (lifecycle signal), shutting down server.")
+            if lifecycle.should_exit():
+                log_line("Last page sent /bye and no page reconnected within 5s, shutting down server.")
                 break
             time.sleep(0.4)
     finally:
         try:
+            workbench.watcher.close()
             server.shutdown()
             server.server_close()
         except Exception:

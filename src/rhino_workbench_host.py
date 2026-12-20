@@ -45,7 +45,21 @@ def hex_color(color):
     return "#{:02x}{:02x}{:02x}".format(color.R, color.G, color.B)
 
 
-def capture_version_cache(path, png_path):
+def dense_mesh(snapshot, limit):
+    # Include definition members once, just as layer_fingerprints does.
+    if not limit:
+        return False
+    count = 0
+    for obj in snapshot.objects.values():
+        geometry = obj.Geometry
+        if isinstance(geometry, Rhino.Geometry.Mesh):
+            count += geometry.Vertices.Count
+            if count >= limit:
+                return True
+    return False
+
+
+def capture_version_cache(path, png_path, mesh_vertex_limit=0):
     with read_model(path) as model:
         snapshot = Snapshot(model)
         total = BoundingBox.Empty
@@ -76,6 +90,18 @@ def capture_version_cache(path, png_path):
                    "object_count": len(objects), "file_object_count": len(snapshot.objects),
                    "block_definition_count": len(snapshot.definitions), "objects": objects,
                    "bounds": packed_bounds(total)}
+        # Some meshes serialize cached bounds. Compute the same preview data
+        # before deferred fingerprinting as during an ordinary version capture.
+        if png_path is None:
+            return layer_fingerprints(model)
+        index = None
+        try:
+            if dense_mesh(snapshot, mesh_vertex_limit):
+                summary["layer_index_deferred"] = True
+            else:
+                index = layer_fingerprints(model)
+        except Exception as exc:
+            summary["layer_index_error"] = f"{type(exc).__name__}: {exc}"
     try:
         image = File3dm.ReadPreviewImage(path)
         if image is not None:
@@ -91,7 +117,7 @@ def capture_version_cache(path, png_path):
     except Exception:
         # A bad embedded bitmap must still allow the geometry preview.
         Path(png_path).unlink(missing_ok=True)
-    return {"summary": summary}
+    return {"summary": summary, "index": index}
 
 
 def workbench_layers(old, new):
@@ -146,7 +172,12 @@ def run_request(request):
         return {"version": str(Rhino.RhinoApp.Version), "active_document": (doc.Path or None) if doc else None,
                 "modified": bool(doc and doc.Modified)}
     if action == "cache":
-        return capture_version_cache(request["snapshot"], request["png"])
+        return capture_version_cache(request["snapshot"], request["png"], int(request.get("mesh_vertex_limit", 0)))
+    if action == "preview_layer_index":
+        return capture_version_cache(request["snapshot"], None)
+    if action == "layer_index":
+        with read_model(request["snapshot"]) as model:
+            return layer_fingerprints(model)
     if action == "restore":
         try:
             with read_model(request["old"]) as source, read_model(request["new"]) as target:

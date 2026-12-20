@@ -3,13 +3,14 @@
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
-from typing import Literal, Protocol
+from typing import Callable, Literal, Protocol
 from uuid import uuid4
 
 if os.name == "nt":
@@ -18,11 +19,13 @@ else:
     import fcntl
 
 if __package__:
+    from .staging_lease import cleanup_abandoned, leased_directory
     from .storage_backend import (
         GitSnapshotStore, STORAGE_AUTO, STORAGE_GIT, STORAGE_LOCAL,
         StorageBackendError, git_available, resolve_storage_backend,
     )
 else:
+    from staging_lease import cleanup_abandoned, leased_directory
     from storage_backend import (
         GitSnapshotStore, STORAGE_AUTO, STORAGE_GIT, STORAGE_LOCAL,
         StorageBackendError, git_available, resolve_storage_backend,
@@ -60,6 +63,13 @@ class CheckResult:
     blockers: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     details: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _PreparedRecord:
+    candidate: Path
+    digest: str
+    publish: Callable | None
 
 
 class Adapter(Protocol):
@@ -102,6 +112,24 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _publication_digests(path, git):
+    """Bind Git's expected object ID to the same bytes verified before publication."""
+    if path.is_symlink() or not path.is_file():
+        raise LedgerError("候选快照路径无效")
+    if not git:
+        return sha256(path), None
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        blob = hashlib.sha1(f"blob {size}\0".encode("ascii"))
+        digest = hashlib.sha256()
+        buffer = memoryview(bytearray(min(size + 1, 1024 * 1024)))
+        while count := stream.readinto(buffer):
+            block = buffer[:count]
+            digest.update(block)
+            blob.update(block)
+    return digest.hexdigest(), blob.hexdigest()
+
+
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -121,6 +149,33 @@ class Ledger:
         self.version_cache = version_cache
         self.storage_mode = storage
         self.git_bin = git_bin
+
+    def _pending_publish(self):
+        git = self.root / "gitstore.git"
+        pending = git / "refs/modelledger/pending"
+        try:
+            if any(pending.iterdir()):
+                return True
+        except FileNotFoundError:
+            pass
+        # Legacy packed repositories remain readable offline when no intent exists.
+        try:
+            with (git / "packed-refs").open("rb") as refs:
+                return any(b" refs/modelledger/pending/" in line for line in refs)
+        except FileNotFoundError:
+            return False
+
+    def _recover_publish(self, *, required):
+        """Under transaction.lock, reads and checkpoints can continue with a warning."""
+        try:
+            if self._pending_publish():
+                self._git_store().recover_publish(self._repo_path("state.json"))
+        except (StorageBackendError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            warning = f"Git 中断恢复失败，暂不能提交正式版本。已保留数据。{exc}"
+            if required:
+                raise LedgerBlocked(warning) from exc
+            return warning
+        return None
 
     def _git_store(self):
         return GitSnapshotStore(self.root, git_bin=self.git_bin)
@@ -142,6 +197,8 @@ class Ledger:
             else:
                 fcntl.flock(stream, fcntl.LOCK_EX)
             try:
+                cleanup_abandoned(self.root, "stage-")
+                cleanup_abandoned(self.root / "gitstore.git" / "objects", ".blob-")
                 yield
             finally:
                 if os.name == "nt":
@@ -152,6 +209,8 @@ class Ledger:
 
     def _read(self):
         state = json.loads(self._repo_path("state.json").read_text(encoding="utf-8"))
+        for version in state["versions"].values():
+            version.setdefault("kind", "version")
         for row in state["checkouts"].values():
             if "scope" not in row:
                 path = row["container_path"]
@@ -162,15 +221,11 @@ class Ledger:
     @contextmanager
     def _staging(self, *names):
         # Inherit the repository ACL so a separate host process can use the files.
-        folder = self.root / f"stage-{uuid4().hex}"
-        folder.mkdir()
-        paths = tuple(folder / name for name in names)
-        try:
-            yield paths
-        finally:
-            shutil.rmtree(folder)
+        with leased_directory(self.root, "stage-") as folder:
+            yield tuple(folder / name for name in names)
 
     def _save(self, state):
+        state["schema"] = 2
         # HEAD, version/request record and lock release become visible together.
         pending = self.root / f"state-{uuid4().hex}.pending"
         try:
@@ -186,6 +241,8 @@ class Ledger:
         return {**record, field: str(self.root / record[field])}
 
     def _version_path(self, record):
+        if record.get("expired"):
+            raise LedgerBlocked("检查点已清理，仅保留历史位置")
         path = self._repo_path(record["snapshot"], "snapshots")
         try:
             digest = sha256(path)
@@ -206,11 +263,30 @@ class Ledger:
         return path
 
     def _containers(self, snapshot):
-        available = self.adapter.containers(snapshot)
+        return self._validated_containers(self.adapter.containers(snapshot))
+
+    @staticmethod
+    def _validated_containers(available):
         ids = [row.container_id for row in available]
-        if any(not key.strip() for key in ids) or len(set(ids)) != len(ids):
+        if any(not isinstance(key, str) or not key.strip() for key in ids) or len(set(ids)) != len(ids):
             raise LedgerError("宿主返回空或重复的容器 ID")
         return available
+
+    def _prepare_version(self, candidate, *, checkpoint=None):
+        prepare = getattr(self.adapter, "prepare_version", None)
+        promote = getattr(self.adapter, "prepare_promotion", None) if checkpoint is not None else None
+        combined = None
+        if self.version_cache:
+            if callable(promote):
+                combined = promote(candidate, self.version_cache, checkpoint)
+            elif callable(prepare):
+                combined = prepare(candidate, self.version_cache)
+        if combined is None:
+            self._containers(candidate)
+            return self.version_cache
+        containers, publish = combined
+        self._validated_containers(containers)
+        return publish
 
     @staticmethod
     def _scope_selectors(selectors):
@@ -288,22 +364,249 @@ class Ledger:
                         pass
             raise
 
-    def _stash(self, state, candidate, version_id, owner, message, request_id=None, checkout_id=None):
-        path = Path("snapshots") / f"{version_id}-{uuid4().hex}{candidate.suffix}"
-        record = {"version_id": version_id, "parent_id": state["head"], "snapshot": path.as_posix(),
-                  "sha256": sha256(candidate), "committer": owner, "message": message,
-                  "request_id": request_id, "checkout_id": checkout_id, "created_at": timestamp()}
-        target = self._repo_path(path, "snapshots")
+    @staticmethod
+    def _lineage(state, key):
+        points, seen = [], set()
+        while key:
+            if key in seen or key not in state["versions"]:
+                raise LedgerConflict("版本树存在环或父节点缺失")
+            seen.add(key)
+            row = state["versions"][key]
+            if row.get("kind") != "checkpoint":
+                return row, points
+            points.append(row)
+            key = row["parent_id"]
+        return None, points
+
+    @staticmethod
+    def _next_version(state):
+        keys = set(state["versions"]).union(state.get("tombstones", ()))
+        return "v" + str(1 + max(int(k.split(".")[0][1:]) for k in keys))
+
+    @staticmethod
+    def file_stamp(path):
+        try:
+            stat = Path(path).stat()
+            return [stat.st_size, stat.st_mtime_ns, stat.st_ino]
+        except (OSError, TypeError):
+            return None
+
+    def _verified_file_stamp(self, path, digest):
+        if not path:
+            return None
+        path = Path(path)
+        stamp = self.file_stamp(path)
+        try:
+            if stamp and sha256(path) == digest and stamp == self.file_stamp(path):
+                return stamp
+        except OSError:
+            pass  # A missing or concurrently replaced work file stays pending for the watcher.
+        return None
+
+    def _guard_stale_disk(self, state, path):
+        """Agent checkpoints come from Rhino memory. Never publish the older disk file over them."""
+        stamp = state["versions"][state["head"]].get("disk_stamp")
+        working = state.get("working_file")
+        if (stamp and working and Path(working).resolve() == Path(path).resolve()
+                and self.file_stamp(working) == stamp):
+            raise LedgerBlocked(f'磁盘上的工作文件早于 {state["head"]} 的 Agent 编辑。请先在 Rhino 中保存，'
+                                f'或直接从检查点提交。如要放弃这些编辑，请从更早的节点继续')
+
+    def checkpoint(self, path, owner, request_id, message, *, source="agent-backup",
+                   session=None, expected_head=None, draft=None, expected_digest=None):
+        self._require_request(request_id)
+        path = Path(path).resolve()
+        if source not in {"manual-save", "agent", "agent-backup", "restore-backup", "switch-backup"}:
+            raise LedgerError("未知检查点来源")
+        if draft is not None and not isinstance(draft, str):
+            raise LedgerError("提交草稿须为文本")
+        binding = dict(action="checkpoint", source=path, origin=source, session=session, draft=draft)
+        with self._locked():
+            # Give a legacy byte-bound witness a chance before changing state.
+            self._recover_publish(required=False)
+            state = self._read()
+            replay = self._replay(state, owner, None, request_id, message, **binding)
+            if replay:
+                return replay
+            if state["checkouts"] or (expected_head is not None and state["head"] != expected_head):
+                raise LedgerBlocked("有活动签出或当前位置已变化，请核对后重试")
+            if source == "manual-save" and not state.get("manual_save", True):
+                raise LedgerBlocked("手动保存自动检查点已关闭")
+            head = state["versions"][state["head"]]
+            if source in ("agent-backup", "restore-backup"):
+                self._guard_stale_disk(state, path)
+            if source in ("manual-save", "agent"):
+                state["watch_baseline"] = self.file_stamp(state.get("working_file"))
+            if draft is not None:
+                state["draft"] = draft
+            binding["source"] = str(path)
+            state.setdefault("requests", {})[request_id] = binding
+            with self._staging(f"checkpoint{path.suffix}") as (candidate,):
+                digest = self._freeze(path, candidate, expected_digest)
+                if source == "manual-save" and state["watch_baseline"] != self.file_stamp(path):
+                    raise LedgerConflict("保存尚未完成，稍后重试")
+                if digest == head["sha256"]:
+                    self._version_path(head)
+                    state.setdefault("reused", {})[request_id] = [owner, message, state["head"]]
+                    self._save(state)
+                    return {"version": self._public(head, "snapshot"), "replayed": False, "reused": True}
+                base, _ = self._lineage(state, state["head"])
+                prefix = base["version_id"] + "."
+                ids = set(state["versions"]).union(state.get("tombstones", ()))
+                key = prefix + str(1 + max((int(k[len(prefix):]) for k in ids if k.startswith(prefix)), default=0))
+                name = Path("snapshots") / f"{key}-{uuid4().hex}{candidate.suffix}"
+                target = self._repo_path(name, "snapshots")
+                row = dict(version_id=key, parent_id=state["head"], kind="checkpoint",
+                           snapshot=name.as_posix(), size=candidate.stat().st_size, sha256=digest,
+                           source=source, session=session, pinned=False, absorbed_at=None, absorbed_by=None,
+                           created_at=timestamp(), committer=owner, message=message,
+                           request_id=request_id, checkout_id=None)
+                if source == "agent":
+                    row["disk_stamp"] = state["watch_baseline"]
+                with candidate.open("rb+") as stream:
+                    os.fsync(stream.fileno())
+                candidate.rename(target)
+                state["head"] = key
+                state["versions"][key] = row
+                self._save_with_file(state, target, "versions", key)
+                return {"version": self._public(row, "snapshot"), "replayed": False}
+
+    def promote(self, key, owner, message):
+        with self._locked():
+            self._recover_publish(required=True)
+            state = self._read()
+            row = state["versions"].get(key)
+            if state["checkouts"] or not row or row["kind"] != "checkpoint":
+                raise LedgerBlocked("请选择检查点并先完成活动签出")
+            path = self._version_path(row)
+            keep = state["head"] if state["head"] != key else None
+            state["head"] = key
+            with self._staging(f"promote{path.suffix}") as (candidate,):
+                self._freeze(path, candidate, row["sha256"])
+                publish = self._prepare_version(candidate, checkpoint=row)
+                stamp = self._verified_file_stamp(state.get("working_file"), row["sha256"]) if keep is None else None
+                return self._stash(state, candidate, self._next_version(state), owner, message,
+                                   uuid4().hex, preserve_head=keep, disk_stamp=row.get("disk_stamp"),
+                                   candidate_digest=row["sha256"], prepared_cache=publish,
+                                   verified_stamp=stamp, allow_unverified_stamp=False)
+
+    def edit_node(self, key, owner, changes):
+        with self._locked():
+            self._recover_publish(required=True)
+            state = self._read()
+            rows = state["versions"]
+            if key not in rows or not changes or changes.keys() - {"parent_id", "message", "branch_label", "pinned"}:
+                raise LedgerError("节点或编辑字段无效")
+            row = rows[key]
+            if row.get("expired"):
+                raise LedgerBlocked("检查点已清理")
+            for name, value in changes.items():
+                if name == "pinned":
+                    if type(value) is not bool or row["kind"] != "checkpoint":
+                        raise LedgerError("仅检查点支持钉住")
+                elif name == "parent_id":
+                    if value == row["parent_id"]:
+                        continue
+                    if not row["parent_id"] or value not in rows or rows[value].get("expired"):
+                        raise LedgerConflict("根节点不可移动，父节点必须存在且可用")
+                    seen = {key}
+                    while value:
+                        if value in seen:
+                            raise LedgerConflict("不能形成环")
+                        seen.add(value)
+                        value = rows[value]["parent_id"]
+                elif not isinstance(value, str):
+                    raise LedgerError("说明和标签须为文本")
+            if "message" in changes:
+                row.setdefault("original_message", row["message"])
+            row.update(changes, edited_at=timestamp(), edited_by=owner)
+            self._save(state)
+
+    @staticmethod
+    def _retained_since(rows, parents, key):
+        """Start of the retention period, or None when the checkpoint must stay."""
+        row = rows[key]
+        if row.get("source") == "migrated" and "." in key and not row.get("absorbed_by"):
+            # Imported recovery copies are side leaves and can never be absorbed.
+            return None if key in parents else row["created_at"]
+        if key in parents and rows.get(row.get("absorbed_by"), {}).get("kind") == "version":
+            return row.get("absorbed_at")
+        return None
+
+    def clean_checkpoints(self, protected, *, now=None):
+        """Caller holds the project lock and supplies external references."""
+        now = now or datetime.now(timezone.utc)
+        with self._locked():
+            self._recover_publish(required=True)
+            state = self._read()
+            rows = state["versions"]
+            keep = set(protected) | {state["head"]} | {c["baseline"] for c in state["checkouts"].values()}
+            parents = {r["parent_id"] for r in rows.values() if not r.get("expired")}
+            cutoff = now - timedelta(days=state.get("retention_days", 7))
+            due = {}
+            for key, row in rows.items():
+                if row["kind"] != "checkpoint" or row.get("pinned") or row.get("expired") or key in keep:
+                    continue
+                since = self._retained_since(rows, parents, key)
+                if not since or datetime.fromisoformat(since) > cutoff:
+                    continue
+                path = self._repo_path(row["snapshot"], "snapshots")
+                if any(other is not row and other["snapshot"] == row["snapshot"] for other in rows.values()):
+                    raise LedgerBlocked("快照被多个节点共用，停止清理")
+                due[key] = path
+                row.update(expired=True, expired_at=timestamp())
+            if due:
+                self._save(state)
+            for key, path in due.items():
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    rows[key].pop("expired")
+                    rows[key].pop("expired_at")
+                    self._save(state)
+            return [key for key in due if rows[key].get("expired")]
+
+    def _stash(self, state, candidate, version_id, owner, message, request_id=None, checkout_id=None,
+               *, preserve_head=None, disk_stamp=None, candidate_digest=None, prepared_cache=None,
+               verified_stamp=None, allow_unverified_stamp=True):
+        # Final gate for all publishing paths, before touching the cache or Git.
+        self._recover_publish(required=True)
         backend = state.get("storage_backend", STORAGE_LOCAL)
-        cache = self.version_cache(self.root, candidate, record) if self.version_cache else nullcontext()
+        actual, expected_blob = _publication_digests(candidate, backend == STORAGE_GIT)
+        if candidate_digest is not None and actual != candidate_digest:
+            raise LedgerError("发布前候选快照发生变化，请重试")
+        path = Path("snapshots") / f"{version_id}-{uuid4().hex}{candidate.suffix}"
+        record = {"version_id": version_id, "kind": "version", "parent_id": state["head"], "snapshot": path.as_posix(),
+                  "sha256": actual,
+                  "committer": owner, "message": message,
+                  "request_id": request_id, "checkout_id": checkout_id, "created_at": timestamp()}
+        if disk_stamp:
+            record["disk_stamp"] = disk_stamp
+        target = self._repo_path(path, "snapshots")
+        base, absorbed = self._lineage(state, state["head"])
+        for point in absorbed:
+            if not point.get("absorbed_by"):
+                point.update(absorbed_by=version_id, absorbed_at=record["created_at"])
+        publish = prepared_cache if prepared_cache is not None else self.version_cache
+        cache = publish(self.root, candidate, record) if publish else nullcontext()
         with cache:
-            if sha256(candidate) != record["sha256"]:
-                raise LedgerError("发布前候选快照内容发生变化，请重试")
+            if candidate.is_symlink() or not candidate.is_file():
+                raise LedgerError("候选快照路径无效")
             with candidate.open("rb+") as stream:
                 os.fsync(stream.fileno())
+
+            def verify_candidate():
+                # Do the last full scan after writing objects but before updating
+                # refs. Keep the gap between Git and state.json publication short.
+                if candidate.is_symlink() or sha256(candidate) != actual:
+                    raise LedgerError("发布前候选快照内容发生变化，请重试")
+
             staged = None
             if backend == STORAGE_GIT:
-                parent_commit = state["versions"][state["head"]].get("git_commit") if state["head"] else None
+                parent_commit = base["git_commit"] if base else None
+                # main tracks publication order. The commit parent follows the selected branch.
+                previous = next((v["git_commit"] for v in reversed(state["versions"].values())
+                                 if v.get("git_commit")), None)
                 try:
                     staged = self._git_store().stage_commit(
                         candidate,
@@ -311,33 +614,65 @@ class Ledger:
                         owner=owner,
                         message=message,
                         timestamp_iso=record["created_at"],
-                        parent_commit=parent_commit,
+                        parent_commit=parent_commit, previous_main=previous, expected_blob=expected_blob,
+                        state_hash=GitSnapshotStore.history_hash(state["versions"]) if previous else "init",
+                        before_refs=verify_candidate,
                     )
                 except StorageBackendError as exc:
                     raise LedgerError(str(exc)) from exc
                 record["git_commit"] = staged.commit_oid
                 record["git_blob"] = staged.blob_oid
+            else:
+                verify_candidate()
             try:
                 candidate.rename(target)
             except Exception:
                 if staged is not None:
                     self._git_store().rollback(staged)
                 raise
-            state["head"] = version_id
+            state["head"] = preserve_head or version_id
+            if not preserve_head:
+                # A subsequent save during Git compression still needs a checkpoint.
+                if verified_stamp is not None:
+                    state["watch_baseline"] = verified_stamp
+                elif allow_unverified_stamp:
+                    state["watch_baseline"] = self.file_stamp(state.get("working_file"))
+                state.pop("draft", None)
             state["versions"][version_id] = record
             if checkout_id is not None:
                 del state["checkouts"][checkout_id]
             rollback_git = (lambda: self._git_store().rollback(staged)) if staged is not None else None
             self._save_with_file(state, target, "versions", version_id, on_rollback=rollback_git)
+            if staged is not None:
+                # The ledger is already durable. A leftover witness is retired on reopen.
+                try:
+                    self._git_store().finish_publish(staged)
+                except StorageBackendError:
+                    logging.getLogger(__name__).warning("账本已保存，Git 发布标记待重试", exc_info=True)
         return self._public(record, "snapshot")
 
     @staticmethod
-    def _freeze(source, candidate):
-        digest = sha256(source)
-        shutil.copyfile(source, candidate)
-        if sha256(candidate) != digest or sha256(source) != digest:
+    def _freeze(source, candidate, expected_digest=None):
+        # A caller may already have read the source (watcher, checkpoint or optimistic
+        # commit). Always verify the actual destination and re-read the live source.
+        before = source.stat()
+        with source.open("rb") as src, candidate.open("xb") as dst:
+            copied = hashlib.sha256() if expected_digest is None else None
+            buffer = memoryview(bytearray(min(before.st_size + 1, 1024 * 1024)))
+            while count := src.readinto(buffer):
+                block = buffer[:count]
+                if copied is not None:
+                    copied.update(block)
+                dst.write(block)
+            if copied is not None:
+                expected_digest = copied.hexdigest()
+        if sha256(candidate) != expected_digest or sha256(source) != expected_digest:
             raise LedgerError("读取期间模型文件发生变化，请先保存完成再重试")
-        return digest
+        after = source.stat()
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns):
+            raise LedgerConflict("读取期间模型文件发生变化，请先保存完成再重试")
+        return expected_digest
 
     def init(self, source: Path, owner: str, message: str, *, request_id=None, working_file=None, name=None):
         source = source.resolve()
@@ -351,6 +686,7 @@ class Ledger:
             self._require_request(request_id)
         self.root.mkdir(parents=True, exist_ok=True)
         with self._locked(), self._staging(f"initial{source.suffix}") as (candidate,):
+            self._recover_publish(required=True)
             if self.state_path.exists():
                 if request_id is not None:
                     replay = self._replay(self._read(), owner, None, request_id, message, **binding)
@@ -360,9 +696,11 @@ class Ledger:
             (self.root / "snapshots").mkdir(exist_ok=True)
             (self.root / "work").mkdir(exist_ok=True)
             digest = self._freeze(source, candidate)
-            self._containers(candidate)
-            if sha256(candidate) != digest or sha256(source) != digest:
+            publish = self._prepare_version(candidate)
+            source_stamp = self._verified_file_stamp(source, digest)
+            if source_stamp is None:
                 raise LedgerError("初始化候选与源文件 SHA-256 不符")
+            stamp = source_stamp if working_file == source else self._verified_file_stamp(working_file, digest)
             requested = os.environ.get("MODELLEDGER_STORAGE", STORAGE_AUTO) if self.storage_mode is None else self.storage_mode
             try:
                 backend, _ = resolve_storage_backend(requested, git_bin=self.git_bin)
@@ -387,50 +725,82 @@ class Ledger:
             if request_id is not None:
                 state["requests"] = {request_id: binding}
             try:
-                return self._stash(state, candidate, "v1", owner, message, request_id)
+                return self._stash(state, candidate, "v1", owner, message, request_id,
+                                   candidate_digest=digest, prepared_cache=publish,
+                                   verified_stamp=stamp, allow_unverified_stamp=False)
             except Exception:
-                if created_git_store and not self.state_path.exists():
+                if created_git_store and not self.state_path.exists() and not self._pending_publish():
                     try:
                         self._git_store().cleanup_store()
                     except Exception:
                         pass
                 raise
 
-    def record(self, source: Path, owner: str, request_id: str, message: str, *, remember_source=False):
+    def _record_state(self, source, owner, request_id, message, remember_source=False):
+        """Preflight or recheck under the ledger lock. Never publish the preflight state."""
         self._require_request(request_id)
+        state = self._read()
+        if state["checkouts"]:
+            raise LedgerBlocked("还有图层正在签出，请先完成或撤销当前签出，再存档")
+        replay = self._replay(state, owner, None, request_id, message, action="record",
+                              source=source, remember_source=remember_source)
+        self._recover_publish(required=replay is None)
+        if replay is None:
+            self._guard_stale_disk(state, source)
+        return state, replay
+
+    @contextmanager
+    def _prepare_record(self, source, head):
+        """Only the private candidate and its derived files may be written here."""
+        with self._staging(f"record{source.suffix}") as (candidate,):
+            digest = self._freeze(source, candidate)
+            if digest == head["sha256"] and head["kind"] != "checkpoint":
+                raise LedgerConflict("源文件与当前最新版本完全一致，无需重复存档")
+            publish = self._prepare_version(candidate)
+            yield _PreparedRecord(candidate, digest, publish)
+
+    def _publish_record(self, state, prepared, source, owner, request_id, message, remember_source=False):
+        stamp = self.file_stamp(source)
+        if not stamp or sha256(source) != prepared.digest or stamp != self.file_stamp(source):
+            raise LedgerError("记版本期间模型文件发生变化，请重试")
+        state.setdefault("requests", {})[request_id] = {
+            "action": "record", "source": str(source), "remember_source": remember_source}
+        if remember_source:
+            state["working_file"] = str(source)
+        working = state.get("working_file")
+        version = self._stash(state, prepared.candidate, self._next_version(state), owner, message, request_id,
+                              candidate_digest=prepared.digest, prepared_cache=prepared.publish,
+                              verified_stamp=stamp if working and Path(working).resolve() == source else None)
+        return {"version": version, "replayed": False}
+
+    def record(self, source: Path, owner: str, request_id: str, message: str, *, remember_source=False,
+               expected_head=None):
         source = source.resolve()
         with self._locked():
-            state = self._read()
-            if state["checkouts"]:
-                raise LedgerBlocked("还有图层正在签出，请先完成或撤销当前签出，再存档")
-            replay = self._replay(state, owner, None, request_id, message, action="record",
-                                  source=source, remember_source=remember_source)
+            state, replay = self._record_state(source, owner, request_id, message, remember_source)
             if replay is not None:
                 return replay
+            if expected_head is not None and state["head"] != expected_head:
+                raise LedgerConflict("恢复点建立后最新版本已变化，保留副本，需人工核对")
             head = state["versions"][state["head"]]
             self._version_path(head)
-            with self._staging(f"record{source.suffix}") as (candidate,):
-                digest = self._freeze(source, candidate)
-                if digest == head["sha256"]:
-                    raise LedgerConflict("源文件与当前最新版本完全一致，无需重复存档")
-                self._containers(candidate)
-                if sha256(candidate) != digest or sha256(source) != digest:
-                    raise LedgerError("记版本期间模型文件发生变化，请重试")
-                state.setdefault("requests", {})[request_id] = {
-                    "action": "record", "source": str(source), "remember_source": remember_source}
-                if remember_source:
-                    state["working_file"] = str(source)
-                version_id = f'v{len(state["versions"]) + 1}'
-                version = self._stash(state, candidate, version_id, owner, message, request_id)
-                return {"version": version, "replayed": False}
+            with self._prepare_record(source, head) as prepared:
+                return self._publish_record(state, prepared, source, owner, request_id, message, remember_source)
 
     def status(self):
         with self._locked():
+            warning = self._recover_publish(required=False)
             state = self._read()
-        status = {"head": state["head"], "working_file": state.get("working_file"),
+        status = {"manual_save": state.get("manual_save", True),
+                  "retention_days": state.get("retention_days", 7), "draft": state.get("draft", ""),
+                  "checkpoint_bytes": sum(v.get("size", 0) for v in state["versions"].values()
+                                          if v["kind"] == "checkpoint" and not v.get("expired")),
+                  "head": state["head"], "working_file": state.get("working_file"),
                   "storage_backend": state.get("storage_backend", STORAGE_LOCAL),
                   "versions": [self._public(row, "snapshot") for row in state["versions"].values()],
                   "checkouts": [self._public(row, "work_copy") for row in state["checkouts"].values()]}
+        if warning:
+            status["recovery_warning"] = warning
         if "name" in state:
             status["name"] = state["name"]
         return status
@@ -536,9 +906,17 @@ class Ledger:
     def _replay(self, state, owner, checkout_id, request_id, message, **binding):
         if "source" in binding:
             binding["source"] = str(binding["source"])
+        reused = state.get("reused", {}).get(request_id)
+        if reused:
+            if (checkout_id is not None or reused[:2] != [owner, message]
+                    or state["requests"][request_id] != binding):
+                raise LedgerConflict("request_id 已用于其他检查点")
+            row = state["versions"][reused[2]]
+            self._version_path(row)
+            return {"version": self._public(row, "snapshot"), "replayed": True, "reused": True}
         for row in state["versions"].values():
             if row["request_id"] == request_id:
-                if ((row["committer"], row["checkout_id"], row["message"]) != (owner, checkout_id, message)
+                if ((row["committer"], row["checkout_id"], row.get("original_message", row["message"])) != (owner, checkout_id, message)
                         or state.get("requests", {}).get(request_id, {}) != binding):
                     raise LedgerConflict(f"request_id 已用于其他提交 {request_id}")
                 self._version_path(row)
@@ -613,6 +991,7 @@ class Ledger:
         with self._locked():
             state = self._read()
             replay = self._replay(state, owner, checkout_id, request_id, message)
+            self._recover_publish(required=replay is None)
             if replay is not None:
                 return replay
             checkout = self._checkout(state, owner, checkout_id)
@@ -624,13 +1003,9 @@ class Ledger:
         work = self._repo_path(checkout["work_copy"], "work")
         with self._staging(f"work{work.suffix}", f"candidate{head.suffix}") as (frozen, candidate):
             try:
-                work_digest = sha256(work)
-                shutil.copyfile(work, frozen)
-                unchanged = sha256(work) == sha256(frozen) == work_digest
+                work_digest = self._freeze(work, frozen)
             except FileNotFoundError as exc:
                 raise LedgerError(f"工作副本缺失 {work}，请恢复后重试") from exc
-            if not unchanged:
-                raise LedgerError("读取期间工作副本发生变化，请重试")
 
             candidate_digest = self._prepare_candidate(baseline, frozen, head, head_record["sha256"],
                                                        candidate, checkout)
@@ -643,10 +1018,9 @@ class Ledger:
                 if self._checkout(state, owner, checkout_id) != checkout:
                     raise LedgerError("签出记录已变化，请重新检查")
                 self._recheck_inputs(state, expected_head, base_record, head_record, work, frozen, work_digest)
-                version_id = f'v{len(state["versions"]) + 1}'
-                if candidate.is_symlink() or not candidate.is_file() or sha256(candidate) != candidate_digest:
-                    raise LedgerError("发布前候选快照发生变化，请重试")
-                version = self._stash(state, candidate, version_id, owner, message, request_id, checkout_id)
+                version_id = self._next_version(state)
+                version = self._stash(state, candidate, version_id, owner, message, request_id, checkout_id,
+                                      candidate_digest=candidate_digest)
                 return {"version": version, "replayed": False}
 
     def commit_optimistic(self, owner: str, baseline_version: str, work: Path, scope, request_id: str,
@@ -668,6 +1042,7 @@ class Ledger:
         with self._locked():
             state = self._read()
             replay = self._replay(state, owner, None, request_id, message, **binding)
+            self._recover_publish(required=replay is None)
             if replay is not None:
                 return replay
             base_record = state["versions"].get(baseline_version)
@@ -680,11 +1055,9 @@ class Ledger:
         items = self._resolve_scope(baseline, selectors, include_structure)
         with self._staging(f"work{work.suffix}", f"candidate{head.suffix}") as (frozen, candidate):
             try:
-                frozen_digest = self._freeze(work, frozen)
+                self._freeze(work, frozen, work_digest)
             except FileNotFoundError as exc:
                 raise LedgerError(f"工作副本缺失 {work}，请恢复后重试") from exc
-            if frozen_digest != work_digest:
-                raise LedgerError("读取期间工作副本发生变化，请重试")
             candidate_digest = self._prepare_candidate(baseline, frozen, head, head_record["sha256"],
                                                        candidate, scope_fields(items), optimistic=True)
             with self._locked():
@@ -695,8 +1068,7 @@ class Ledger:
                 self._recheck_inputs(state, expected_head, base_record, head_record, work, frozen, work_digest)
                 self._check_scope_locks(state, items)
                 state.setdefault("requests", {})[request_id] = binding
-                version_id = f'v{len(state["versions"]) + 1}'
-                if candidate.is_symlink() or not candidate.is_file() or sha256(candidate) != candidate_digest:
-                    raise LedgerError("发布前候选快照发生变化，请重试")
-                version = self._stash(state, candidate, version_id, owner, message, request_id)
+                version_id = self._next_version(state)
+                version = self._stash(state, candidate, version_id, owner, message, request_id,
+                                      candidate_digest=candidate_digest)
                 return {"version": version, "replayed": False}

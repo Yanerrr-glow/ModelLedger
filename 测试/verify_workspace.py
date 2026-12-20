@@ -192,6 +192,7 @@ def test_restore(client, port, output):
     require(tracker == client.model("track", owner=OWNER, message="纳入教学楼", request_id="track"),
             "重复追踪请求未重放 v1")
     model_id = tracker["model_id"]
+    client.mutate("model/history", rel_path=ORIGINAL, action="settings", enabled=False)
     repo = root / ".modelledger/models" / model_id
     require(tracker["detail"]["status"]["head"] == "v1", tracker)
     shutil.copyfile(SAMPLES / "V2_instance_move.3dm", working)
@@ -232,12 +233,12 @@ def test_restore(client, port, output):
     require(client.detail()["status"]["working_file_dirty"], "脏盘状态未识别")
     fixed = client.model("restore/apply", **apply)
     versions = fixed["detail"]["status"]["versions"]
-    require(fixed["applied"] and fixed["backup_version"] == "v3" and fixed["new_version"] == "v4"
+    require(fixed["applied"] and fixed["backup_version"] == "v2.1" and fixed["new_version"] == "v3"
             and versions[2]["message"] == "自动备份：应用局部恢复前" and versions[2]["sha256"] == dirty_digest
             and versions[3]["message"] == "局部恢复「立面」图层（自 v1）" and versions[3]["sha256"] == sha256(working)
             and not fixed["detail"]["status"]["working_file_dirty"] and not fixed["detail"]["pending_restores"]
             and not staged.exists() and not staged.with_suffix(".json").exists(), fixed)
-    require(client.model("restore/apply", **apply)["new_version"] == "v4", "重复应用增加了版本")
+    require(client.model("restore/apply", **apply)["new_version"] == "v3", "重复应用增加了版本")
     base = output / "对照_v1.3dm"
     moved = output / "对照_v2.3dm"
     shutil.copyfile(SAMPLES / "V1.3dm", base)
@@ -279,7 +280,7 @@ def test_collaboration(client, port, output):
             and {entry["checkout_id"] for entry in checkout_tree["active_checkouts"]} == expected_ids, checkout_tree)
     expected_summary = {"model_id", "model_rel_path", "model_name", "checkout_id",
                         "owner", "container_path", "base_version", "created_at"}
-    require(all(expected_summary <= entry.keys() and entry["base_version"] == "v4"
+    require(all(expected_summary <= entry.keys() and entry["base_version"] == "v3"
                 and entry["model_rel_path"] == ORIGINAL for entry in checkout_tree["active_checkouts"]),
             "项目级签出字段不全")
     client.model("record", owner=OWNER, expected=409)
@@ -288,7 +289,7 @@ def test_collaboration(client, port, output):
     shutil.copyfile(edited, row["work_copy"])
     args = {"checkout_id": row["checkout_id"], "owner": "Alice", "message": "入口签入", "request_id": "alice"}
     checked_in = client.model("checkin", **args)
-    require(checked_in["version"]["version_id"] == "v5" and checked_in["detail"]["status"]["checkouts"] == [other]
+    require(checked_in["version"]["version_id"] == "v4" and checked_in["detail"]["status"]["checkouts"] == [other]
             and client.model("checkin", **args)["replayed"], checked_in)
     print("[PASS] 共用块拦截、排他签出、项目级汇总与签入重放", flush=True)
     return other, checkout_tree["active_checkouts"]
@@ -312,7 +313,7 @@ def test_offline_relink(client, model_id, other):
     candidate, = client.detail(RENAMED)["rename_candidates"]
     require(tree["missing_models"][0]["model_id"] == model_id
             and candidate["confidence"] == "exact" and candidate["old_rel_path"] == ORIGINAL
-            and candidate["head"] == "v5"
+            and candidate["head"] == "v4"
             and next(item for item in tree["entries"] if item["kind"] == "model")["model_info"]
             ["rename_candidates"] == [candidate], tree)
     edit = renamed.with_name("其他同目录.3dm")
@@ -323,7 +324,7 @@ def test_offline_relink(client, model_id, other):
     relink = client.model("relink", model_id=model_id, new_path=RENAMED)
     status = relink["detail"]["status"]
     ledger_state = json.loads((Path(status["repo"]) / "state.json").read_text(encoding="utf-8"))
-    require(status["head"] == "v5" and status["working_file"] == ledger_state["working_file"] == str(renamed)
+    require(status["head"] == "v4" and status["working_file"] == ledger_state["working_file"] == str(renamed)
             and len(status["versions"]) == 5 and client.detail(RENAMED)["model_id"] == model_id, relink)
     print("[PASS] 离线撤销签出、同目录改名识别、原地接续及跨目录拒绝", flush=True)
     return candidate
@@ -341,7 +342,7 @@ def test_milestone(client, offline, model_id):
             and unavailable["dirty_models"] == [RENAMED] and not (root / "离线自动").exists(), unavailable)
     offline_archive = offline.mutate("milestones/create", name="磁盘留样", auto_record_dirty=False, **args)
     disk_model, = offline_archive["milestone"]["models"]
-    require(disk_model["dirty_at_archive"] and disk_model["version_id"] == "v5"
+    require(disk_model["dirty_at_archive"] and disk_model["version_id"] == "v4"
             and disk_model["sha256"] == dirty and disk_model["head_sha256"] != dirty
             and not offline_archive["auto_recorded"], offline_archive)
     require(sha256(root / "磁盘留样" / RENAMED) == dirty, "离线归档未复制磁盘版本")
@@ -350,7 +351,7 @@ def test_milestone(client, offline, model_id):
     client.mutate("milestones/create", name="案例分析", expected=409, **args)
     packaged = client.mutate("milestones/create", name="一草", auto_record_dirty=True, **args)
     archived, = packaged["milestone"]["models"]
-    require(archived["version_id"] == "v6" and archived["model_id"] == model_id and archived["sha256"] == dirty
+    require(archived["version_id"] == "v5" and archived["model_id"] == model_id and archived["sha256"] == dirty
             and archived["message"] == "阶段封存「一草」前自动存档" and not archived["dirty_at_archive"]
             and len(packaged["auto_recorded"]) == 1 and packaged["workspace"]["dirty_model_count"] == 0, packaged)
     for zone in ZONES:
@@ -363,8 +364,8 @@ def test_milestone(client, offline, model_id):
     client.mutate("init", root=str(root / "一草" / "新工作空间"), name="不允许", expected=409)
     client.model("track", f"一草/{RENAMED}", expected=400)
     shutil.copyfile(SAMPLES / "V2_def_renamed.3dm", working)
-    continued = client.model("record", RENAMED, owner=OWNER, message="第二阶段继续深化", request_id="v7")
-    require(continued["version"]["version_id"] == "v7" and sha256(root / "一草" / RENAMED) == dirty, continued)
+    continued = client.model("record", RENAMED, owner=OWNER, message="第二阶段继续深化", request_id="v6")
+    require(continued["version"]["version_id"] == "v6" and sha256(root / "一草" / RENAMED) == dirty, continued)
 
     tree = offline.read("tree")
     require([row["name"] for row in tree["entries"]][:len(ZONES) + 2] == [*ZONES, "一草", "磁盘留样"]
@@ -373,7 +374,7 @@ def test_milestone(client, offline, model_id):
     archive_tree = offline.read("tree", path="一草/模型/单体")
     item = next(row for row in archive_tree["entries"] if row["kind"] == "model")
     require(item["model_info"]["in_milestone"] and not item["model_info"]["trackable"]
-            and item["model_info"]["archived_version_id"] == "v6"
+            and item["model_info"]["archived_version_id"] == "v5"
             and archive_tree["readme"]["content"] == "# 单体模型", archive_tree)
     require_offline_files(offline, "一草")
     history = offline.read("milestones")["milestones"]
@@ -381,14 +382,25 @@ def test_milestone(client, offline, model_id):
             and history[0]["models"] == [archived], history)
     current = offline.detail(RENAMED)
     frozen = offline.detail(f"一草/{RENAMED}")
-    require(current["status"]["head"] == "v7" and frozen["source_model_rel_path"] == RENAMED
-            and frozen["archived_version_id"] == "v6" and frozen["milestone"]["name"] == "一草"
+    require(current["status"]["head"] == "v6" and frozen["source_model_rel_path"] == RENAMED
+            and frozen["archived_version_id"] == "v5" and frozen["milestone"]["name"] == "一草"
             and frozen["archived_meta"]["sha256"] == dirty and frozen["archived_preview_url"] == item["preview_url"],
             frozen)
-    live_cache = cached(offline, current["preview_url"], current["meta"])
+    head = current["status"]["head"]
+    head_layers = offline.read("model/version-layers", model_id=model_id, version=head)
+    live_cache = cached(offline, current["preview_url"], head_layers)
     archived_cache = cached(offline, frozen["archived_preview_url"], frozen["archived_meta"])
     for version in current["status"]["versions"]:
-        cached(offline, version["preview_url"], version["meta"])
+        if version["kind"] == "checkpoint":
+            require(version["source"] == "restore-backup" and not version["has_preview"]
+                    and not version["has_layer_index"], version)
+            continue
+        layer_data = offline.read("model/version-layers", model_id=model_id, version=version["version_id"])
+        require(layer_data["sha256"] == version["sha256"] and version["has_layer_index"]
+                and not {"layers", "objects"} & version["meta"].keys(), version)
+        cached(offline, version["preview_url"], layer_data)
+    require(offline.read("model/layer-changes", model_id=model_id, old="v5", new="v6")["source"] == "index",
+            "新版提交索引无法在离线工作台读取")
     offline.read("model/preview", model_id=model_id, version="../state.json", expected=404)
     offline.read("model/preview", model_id="../project", version="v1", expected=404)
     offline.model("record", RENAMED, expected=503, owner=OWNER, message="当前离线")
@@ -424,7 +436,7 @@ def test_restore_publish_failure(client):
     client.open_in_rhino(working)
     stage = client.model("restore/stage", RENAMED, old="v1", new="v2", layer="立面")["restore"]
     model_repo = Path(client.detail(RENAMED)["status"]["repo"])
-    obstacle = model_repo / "meta" / "v8.json"
+    obstacle = model_repo / "meta" / "v7.json"
     obstacle.mkdir()
     args = {"restore_id": stage["restore_id"], "owner": OWNER}
     try:
@@ -433,10 +445,10 @@ def test_restore_publish_failure(client):
     finally:
         obstacle.rmdir()
     detail = client.detail(RENAMED)
-    require(detail["status"]["head"] == "v7" and detail["pending_restores"] == [stage]
+    require(detail["status"]["head"] == "v6" and detail["pending_restores"] == [stage]
             and sha256(working) == initial, "存档失败后工作文件或确认副本未保全")
     retry = client.model("restore/apply", RENAMED, **args)
-    require(retry["new_version"] == "v8" and retry["backup_version"] is None
+    require(retry["new_version"] == "v7" and retry["backup_version"] is None
             and not Path(stage["staged_path"]).exists() and not retry["detail"]["pending_restores"],
             "原子替换失败后的重试未完成")
     disposable = client.model("restore/stage", RENAMED, old="v1", new="v2", layer="立面")["restore"]

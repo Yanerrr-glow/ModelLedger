@@ -1,20 +1,22 @@
-import { apiRequest, setButtonBusy } from "./api.js";
+import { comparisonBase, newestNodes } from "./version-tree.js";
+import { apiRequest, modelVersionQuery, setButtonBusy } from "./api.js";
 import { refreshCurrentDetail } from "./modals.js";
+import { getOrderedLayerRows } from "./model-checkout.js";
 import { renderPendingRestoresBanner } from "./model-detail.js";
 import { GEOMETRY_LABELS, dom, state } from "./state.js";
 import {
-  baseName, escapeHtml, formatNumber, showToast, sortedVersionsNewestFirst, stripGuidNoise,
+  baseName, escapeHtml, formatNumber, showToast, stripGuidNoise,
   unitInfo,
 } from "./utils.js";
 
   // ==================== 模型子标签 2：图层对比与局部恢复 ====================
   function populateModelCompareSelectors(detail, { preserveCompare = false } = {}) {
     const st = detail.status || {};
-    const versions = sortedVersionsNewestFirst(st.versions || []);
+    const versions = newestNodes(st.versions || []);
 
     const oldOpts = versions.map((v) => ({
       value: v.version_id,
-      label: `${v.version_id}${v.version_id === st.head ? "（最新）" : ""} — ${v.message || "无备注"}`,
+      label: `${v.version_id}${v.version_id === st.head ? "（当前）" : ""}${v.expired ? " · 快照已清理" : v.kind === "checkpoint" ? " · 检查点" : ""} — ${v.message || "无备注"}`,
     }));
 
     const newOpts = [
@@ -24,7 +26,7 @@ import {
       },
       ...versions.map((v) => ({
         value: v.version_id,
-        label: `${v.version_id}${v.version_id === st.head ? "（最新）" : ""} — ${v.message || "无备注"}`,
+        label: `${v.version_id}${v.version_id === st.head ? "（当前）" : ""}${v.expired ? " · 快照已清理" : v.kind === "checkpoint" ? " · 检查点" : ""} — ${v.message || "无备注"}`,
       })),
     ];
 
@@ -41,14 +43,15 @@ import {
       dom.compareOldSelect.value = state.compare.oldVersion;
       dom.compareNewSelect.value = state.compare.newVersion;
     } else {
-      let defOld = versions[0] ? versions[0].version_id : "";
+      const current = versions.find(v => v.version_id === st.head) || versions[0];
+      let defOld = current?.version_id || "";
       let defNew = "working";
-      if (st.working_file_dirty) {
+      if (st.working_file_dirty && state.health.rhino_online) {
         defOld = st.head || defOld;
         defNew = "working";
       } else if (versions.length >= 2) {
-        defOld = versions[1].version_id;
-        defNew = versions[0].version_id;
+        defNew = current.version_id;
+        defOld = comparisonBase(versions, current) || versions.find(v => v !== current).version_id;
       } else {
         defOld = versions[0] ? versions[0].version_id : "";
         defNew = "working";
@@ -61,225 +64,247 @@ import {
   }
 
   function pairKey(modelPath, oldVer, newVer) {
-    return `${modelPath}::${oldVer}::${newVer}`;
+    return JSON.stringify([state.wsRoot, state.detailData?.model_id, modelPath, oldVer, newVer]);
   }
 
-  async function runCompareLayers({ autoSelectFirst = true, silent = false } = {}) {
-    if (!state.wsRoot || !state.detailPath || !state.health.rhino_online) return;
-    const modelPath = state.detailPath;
+  function usesWorkingFile() {
+    return dom.compareOldSelect.value === "working" || dom.compareNewSelect.value === "working";
+  }
+
+  function renderCompareOnlineState() {
+    const online = state.health.rhino_online;
+    const workingBlocked = !online && usesWorkingFile();
+    dom.compareWorkingOfflineHint.classList.toggle("hidden", !workingBlocked);
+    dom.compareRestoreOfflineHint.classList.toggle("hidden", online);
+    dom.runCompareLayersBtn.disabled = workingBlocked || Boolean(dom.runCompareLayersBtn.dataset.origHtml);
+    dom.compareLayersList.querySelectorAll(".layer-restore-btn").forEach((button) => {
+      button.disabled = !online || workingBlocked;
+      button.parentElement.title = online ? "" : "连接 Rhino 后才能局部恢复";
+    });
+    dom.stageRestoreBtn.disabled = !online || Boolean(dom.stageRestoreBtn.dataset.origHtml)
+      || !canStageCurrentRestore();
+  }
+
+  function resetRestoreDetails() {
+    state.compare.restoreSeq += 1;
+    state.compare.selectedLayerId = "";
+    state.compare.diff = null;
+    state.compare.preview = null;
+    showDiffPanelState("empty");
+  }
+
+  function resetModelCompare() {
+    state.compare.compareSeq += 1;
+    state.compare.result = null;
+    state.compare.loadedPairKey = "";
+    setButtonBusy(dom.runCompareLayersBtn, false);
+    dom.compareUnitsBadge.classList.add("hidden");
+    dom.compareLayerCount.textContent = "0";
+    dom.compareLayersList.replaceChildren();
+    resetRestoreDetails();
+  }
+
+  function fetchSavedLayerChanges(detail, oldVersion, newVersion) {
+    const query = modelVersionQuery(detail, { old: oldVersion, new: newVersion });
+    return apiRequest(`/api/ws/model/layer-changes?${query}`);
+  }
+
+  function workingLayerStates(layer) {
+    if (!layer.matched_by_id) return [layer.old ? "deleted" : "added"];
+    const states = [];
+    if (layer.renamed) states.push("renamed");
+    if (layer.parent_changed) states.push("moved");
+    if (layer.changed_count > 0) states.push("content_modified");
+    if (layer.affected_count > 0) states.push("block_impact");
+    if (layer.index_changed) states.push("attributes_modified");
+    return states.length ? states : ["unchanged"];
+  }
+
+  async function runCompareLayers({ silent = false } = {}) {
+    const detail = state.detailData;
+    if (!state.wsRoot || !detail?.tracked) return;
+    const ws = state.wsRoot;
+    const modelPath = detail.rel_path;
     const oldVer = dom.compareOldSelect.value;
     const newVer = dom.compareNewSelect.value;
-    if (!oldVer || !newVer) return;
+    resetModelCompare();
+    state.compare.oldVersion = oldVer;
+    state.compare.newVersion = newVer;
+    renderCompareOnlineState();
+    if (!oldVer || !newVer || (!state.health.rhino_online && usesWorkingFile())) return;
     if (oldVer === newVer) {
-      if (!silent) showToast("请选择两份不同的版本或当前工作文件进行对比", "info");
-      dom.compareLayersList.innerHTML = `
-        <div class="empty-block">
-          <p class="empty-title">源版本与目标相同</p>
-          <p class="empty-desc">请在上方选择两个不同的版本（或将目标设为「当前工作文件」）。</p>
-        </div>
-      `;
-      showDiffPanelState("empty");
+      dom.compareLayersList.textContent = "请选择两个不同的版本或将目标设为当前工作文件。";
       return;
     }
 
-    state.compare.modelPath = modelPath;
-    state.compare.oldVersion = oldVer;
-    state.compare.newVersion = newVer;
-
+    const seq = state.compare.compareSeq;
+    const current = () => seq === state.compare.compareSeq && state.wsRoot === ws
+      && state.detailData?.model_id === detail.model_id && state.detailPath === modelPath
+      && dom.compareOldSelect.value === oldVer && dom.compareNewSelect.value === newVer;
     setButtonBusy(dom.runCompareLayersBtn, true, "对比中…");
     try {
-      const res = await apiRequest("/api/ws/model/layers", {
-        method: "POST",
-        body: { ws: state.wsRoot, path: modelPath, old: oldVer, new: newVer },
-      });
-      if (state.detailPath !== modelPath) return;
-
-      state.compare.sourceUnits = res.source_units || "Millimeters";
-      state.compare.targetUnits = res.target_units || "Millimeters";
-      state.compare.layers = Array.isArray(res.layers) ? res.layers : [];
+      const working = usesWorkingFile();
+      const result = working
+        ? await apiRequest("/api/ws/model/layers", {
+            method: "POST", body: { ws, path: modelPath, old: oldVer, new: newVer },
+          })
+        : await fetchSavedLayerChanges(detail, oldVer, newVer);
+      if (!current()) return;
       state.compare.loadedPairKey = pairKey(modelPath, oldVer, newVer);
-
-      const su = unitInfo(state.compare.sourceUnits);
-      const tu = unitInfo(state.compare.targetUnits);
-      dom.compareUnitsBadge.classList.remove("hidden");
-      if (state.compare.sourceUnits !== state.compare.targetUnits) {
-        dom.compareUnitsBadge.textContent = `单位不一致：${su.cn} → ${tu.cn}`;
-        dom.compareUnitsBadge.className = "mini-pill danger";
-      } else {
-        dom.compareUnitsBadge.textContent = `单位：${tu.cn}`;
-        dom.compareUnitsBadge.className = "mini-pill neutral";
+      state.compare.result = working ? {
+        source: "working",
+        layers: result.layers.map((layer) => ({ ...layer, states: workingLayerStates(layer) })),
+      } : result;
+      dom.compareUnitsBadge.classList.toggle("hidden", !working);
+      if (working) {
+        const sameUnits = result.source_units === result.target_units;
+        const from = unitInfo(result.source_units).cn;
+        const to = unitInfo(result.target_units).cn;
+        dom.compareUnitsBadge.textContent = sameUnits ? `单位：${to}` : `单位不一致：${from} → ${to}`;
+        dom.compareUnitsBadge.className = `mini-pill ${sameUnits ? "neutral" : "danger"}`;
       }
-
       renderCompareLayersList();
-
-      const stillExists = state.compare.layers.some((l) => l.id === state.compare.selectedLayerId);
-      if (stillExists) {
-        await selectCompareLayer(state.compare.selectedLayerId);
-      } else if (autoSelectFirst && state.compare.layers.length > 0) {
-        const firstInteresting =
-          state.compare.layers.find((l) => (l.changed_count || 0) > 0 || (l.affected_count || 0) > 0) ||
-          state.compare.layers[0];
-        await selectCompareLayer(firstInteresting.id);
-      } else {
-        state.compare.selectedLayerId = "";
-        showDiffPanelState("empty");
-      }
-    } catch (err) {
-      if (!silent) showToast(err.message, "error");
-      dom.compareLayersList.innerHTML = `
-        <div class="empty-block">
-          <p class="empty-title">图层对比未完成</p>
-          <p class="empty-desc">${escapeHtml(err.message)}</p>
-        </div>
-      `;
+    } catch (error) {
+      if (!current()) return;
+      dom.compareLayersList.textContent = `图层对比未完成，${error.message}`;
+      if (!silent) showToast(error.message, "error");
     } finally {
-      setButtonBusy(dom.runCompareLayersBtn, false);
+      if (current()) {
+        setButtonBusy(dom.runCompareLayersBtn, false);
+        renderCompareOnlineState();
+      }
     }
   }
 
-  function layerDisplayName(layer) {
-    const newer = layer.new;
-    const older = layer.old;
-    return (newer && (newer.full_path || newer.name)) || (older && (older.full_path || older.name)) || "未命名图层";
+  const LAYER_STATES = {
+    added: ["新增", "info"], deleted: ["删除", "danger"], content_modified: ["内容修改", "warn"],
+    renamed: ["更名", "purple"], moved: ["移动", "purple"], attributes_modified: ["属性修改", "warn"],
+    unverified: ["未核实", "warn"], block_impact: ["图块波及", "danger"],
+  };
+
+  const COMPARISON_HINTS = {
+    cache: "当前仅比较预览摘要，几何细节、图层属性和共享资源未逐项核实。请为缺少索引的版本补建图层索引。",
+    working: "工作文件比较以对象变化为主，图层属性和共享资源未逐项核实。",
+  };
+
+  const SHARED_LABELS = {
+    units_and_tolerances: "单位与公差", document_strings: "文档字符串", materials: "材质",
+    block_definitions: "图块定义", groups: "组", linetypes: "线型", hatch_patterns: "填充图案",
+    dimension_styles: "标注样式",
+  };
+
+  function layerChangeMarkup({ layer, path, name, depth }, statuses, canRestore) {
+    const { change } = layer;
+    const before = change.old?.object_count;
+    const after = change.new?.object_count;
+    const counts = before == null || after == null || before === after
+      ? `${after ?? before ?? "—"} 件` : `${before} → ${after} 件`;
+    const badges = statuses.map(([label, color, reason]) => {
+      const title = reason ? ` title="${escapeHtml(reason)}"` : "";
+      return `<span class="mini-pill ${color}"${title}>${label}</span>`;
+    }).join("");
+    const pathChanged = change.old && change.new && change.old.full_path !== change.new.full_path;
+    return `
+      <div class="cached-layer-row layer-change-row" data-layer-depth="${depth}">
+        <div>
+          <div class="cached-layer-name" title="${escapeHtml(path)}">${escapeHtml(name)}</div>
+          ${pathChanged ? `<div class="layer-row-rename">${escapeHtml(change.old.full_path)} → ${escapeHtml(path)}</div>` : ""}
+        </div>
+        <div class="cached-layer-right">
+          ${badges}<span class="count-pill tabular-nums">${escapeHtml(counts)}</span>
+          ${canRestore ? `<span><button type="button" class="btn btn-secondary btn-sm layer-restore-btn"
+             data-layer-id="${escapeHtml(change.id)}">局部恢复此图层…</button></span>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function silentLayerBadge(source, reason) {
+    if (source === "working") return ["对象无变化", "neutral", "图层属性及共享资源未逐项核实"];
+    if (source === "cache") return ["摘要未发现变化", "neutral", reason];
+    return ["无变化", "neutral", "图层索引未发现变化"];
+  }
+
+  function renderLayerChanges(container, result, { onRestore } = {}) {
+    const layers = result.layers.map((change) => ({ ...(change.new || change.old), change }));
+    const rows = getOrderedLayerRows(layers);
+    const visible = [];
+    const silent = [];
+    for (const row of rows) {
+      const { states, reason } = row.layer.change;
+      const detected = states.filter((status) => status !== "unchanged" && status !== "unverified");
+      if (!result.missing_layer_data && !detected.length) {
+        silent.push(layerChangeMarkup(row, [silentLayerBadge(result.source, reason)], Boolean(onRestore)));
+      } else {
+        const badges = detected.map((status) => LAYER_STATES[status]);
+        if (result.missing_layer_data) {
+          badges.push([...LAYER_STATES.unverified, reason || "至少一个版本缺少图层清单"]);
+        }
+        visible.push(layerChangeMarkup(row, badges, Boolean(onRestore)));
+      }
+    }
+    const resources = Object.entries(result.shared || {});
+    const changed = resources.filter(([, status]) => status === "changed").map(([key]) => SHARED_LABELS[key]);
+    const sharedStatus = resources.some(([, status]) => status === "unverified") ? "未核实"
+      : changed.length ? `${changed.join("、")}有变化` : "未发现变化";
+    const hint = COMPARISON_HINTS[result.source];
+    const summary = visible.length ? `另有 ${silent.length} 个图层未发现变化`
+      : `${silent.length} 个图层均未发现变化`;
+    container.innerHTML = `
+      ${result.missing_layer_data ? '<p class="field-hint text-warn">至少一个版本缺少图层清单，图层变化未核实。</p>' : ""}
+      ${hint ? `<p class="field-hint">${hint}</p>` : ""}
+      ${!hint && resources.length ? `<p class="field-hint">共享资源 · ${sharedStatus}</p>` : ""}
+      ${visible.length ? `<div class="cached-layers-list">${visible.join("")}</div>` : ""}
+      ${silent.length ? `<details class="tech-details"><summary>${summary}</summary>
+        <div class="cached-layers-list">${silent.join("")}</div></details>` : ""}
+      ${!rows.length && !result.missing_layer_data ? '<p class="field-hint">这两个版本没有图层。</p>' : ""}`;
+    container.querySelectorAll("[data-layer-depth]").forEach((el) => {
+      el.style.setProperty("--layer-depth", el.dataset.layerDepth);
+    });
+    if (onRestore) {
+      container.querySelectorAll(".layer-restore-btn").forEach((button) => {
+        button.addEventListener("click", () => onRestore(button.dataset.layerId));
+      });
+    }
   }
 
   function renderCompareLayersList() {
-    const layers = state.compare.layers || [];
-    dom.compareLayerCount.textContent = String(layers.length);
-
-    if (layers.length === 0) {
-      dom.compareLayersList.innerHTML = `
-        <div class="empty-block">
-          <p class="empty-title">未发现模型图层</p>
-          <p class="empty-desc">请确认两个版本中存在有效图层。</p>
-        </div>
-      `;
-      return;
-    }
-
-    const pKey = pairKey(state.compare.modelPath, state.compare.oldVersion, state.compare.newVersion);
-    dom.compareLayersList.innerHTML = "";
-
-    layers.forEach((layer) => {
-      const isSel = layer.id === state.compare.selectedLayerId;
-      const cached = state.compare.cache.get(`${pKey}::${layer.id}`);
-      const oldCount = layer.old ? layer.old.object_count : null;
-      const newCount = layer.new ? layer.new.object_count : null;
-      const changedCount = layer.changed_count;
-      const affectedCount = layer.affected_count;
-
-      let statusBadgeHtml = '<span class="mini-pill ok">无变化</span>';
-      if (!layer.matched_by_id) {
-        statusBadgeHtml = layer.old
-          ? '<span class="mini-pill danger">目标已删除</span>'
-          : '<span class="mini-pill info">目标新增</span>';
-      } else if (cached && cached.preview && !cached.preview.can_execute) {
-        statusBadgeHtml = '<span class="mini-pill danger">存在阻断</span>';
-      } else if (affectedCount > 0) {
-        statusBadgeHtml = `<span class="mini-pill danger">图块波及 ${affectedCount}</span>`;
-      } else if (changedCount > 0) {
-        statusBadgeHtml = `<span class="mini-pill warn">变动 ${changedCount} 件</span>`;
-      } else if (changedCount == null) {
-        statusBadgeHtml = oldCount !== newCount
-          ? '<span class="mini-pill warn">构件数有变</span>'
-          : '<span class="mini-pill neutral">点击查看</span>';
-      } else if (layer.renamed || layer.full_path_changed) {
-        statusBadgeHtml = '<span class="mini-pill warn">已改名</span>';
-      }
-
-      const countText =
-        oldCount != null && newCount != null
-          ? oldCount === newCount
-            ? `${newCount} 件构件`
-            : `${oldCount} → ${newCount} 件构件`
-          : `${oldCount != null ? oldCount : newCount} 件构件`;
-
-      const renameLine =
-        layer.renamed || layer.full_path_changed
-          ? `<div class="layer-row-rename">${escapeHtml(layer.old.full_path || layer.old.name)} → ${escapeHtml(layer.new.full_path || layer.new.name)}</div>`
-          : "";
-
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = `layer-row${isSel ? " active" : ""}`;
-      row.innerHTML = `
-        <div class="layer-row-top">
-          <span class="layer-row-name" title="${escapeHtml(layerDisplayName(layer))}">${escapeHtml(layerDisplayName(layer))}</span>
-          ${statusBadgeHtml}
-        </div>
-        ${renameLine}
-        <div class="layer-row-bottom tabular-nums">
-          <span>${escapeHtml(countText)}</span>
-          ${layer.index_changed ? "<span>图层顺序有调整</span>" : ""}
-        </div>
-      `;
-      row.addEventListener("click", () => selectCompareLayer(layer.id));
-      dom.compareLayersList.appendChild(row);
-    });
+    const result = state.compare.result;
+    if (!result) return;
+    dom.compareLayerCount.textContent = String(result.layers.length);
+    renderLayerChanges(dom.compareLayersList, result, { onRestore: startLayerRestore });
+    renderCompareOnlineState();
   }
 
   function showDiffPanelState(mode) {
-    dom.diffEmptyState.classList.toggle("hidden", mode !== "empty");
+    dom.restoreDetailsPanel.classList.toggle("hidden", mode === "empty");
     dom.diffLoadingState.classList.toggle("hidden", mode !== "loading");
     dom.diffContentArea.classList.toggle("hidden", mode !== "content");
   }
 
-  // 严格串行：先 /api/ws/model/diff，校验未过期后再 /api/ws/model/restore/preview，杜绝并发请求 Rhino
-  async function selectCompareLayer(layerId) {
+  async function startLayerRestore(layerId) {
+    if (!state.health.rhino_online || !state.compare.loadedPairKey
+        || state.compare.loadedPairKey !== pairKey(state.detailPath, dom.compareOldSelect.value, dom.compareNewSelect.value)) return;
+    resetRestoreDetails();
+    const { oldVersion: old, newVersion: newer, loadedPairKey, restoreSeq } = state.compare;
     state.compare.selectedLayerId = layerId;
-    renderCompareLayersList();
-
-    const modelPath = state.compare.modelPath;
-    const oldVer = state.compare.oldVersion;
-    const newVer = state.compare.newVersion;
-    const cacheKey = `${pairKey(modelPath, oldVer, newVer)}::${layerId}`;
-
-    if (state.compare.cache.has(cacheKey)) {
-      const cached = state.compare.cache.get(cacheKey);
-      state.compare.diff = cached.diff;
-      state.compare.preview = cached.preview;
-      renderDiffAndPreview();
-      return;
-    }
-
+    const body = { ws: state.wsRoot, path: state.detailPath, old, new: newer, layer: layerId };
+    const current = () => state.compare.restoreSeq === restoreSeq && state.detailPath === body.path
+      && state.compare.loadedPairKey === loadedPairKey && state.wsRoot === body.ws;
     showDiffPanelState("loading");
+    dom.restoreDetailsPanel.scrollIntoView({ block: "nearest" });
     try {
-      const reqBody = {
-        ws: state.wsRoot,
-        path: modelPath,
-        old: oldVer,
-        new: newVer,
-        layer: layerId,
-      };
-      const diffRes = await apiRequest("/api/ws/model/diff", { method: "POST", body: reqBody });
-      if (
-        state.detailPath !== modelPath ||
-        state.compare.selectedLayerId !== layerId ||
-        state.compare.oldVersion !== oldVer ||
-        state.compare.newVersion !== newVer
-      ) {
-        return;
-      }
-
-      const previewRes = await apiRequest("/api/ws/model/restore/preview", { method: "POST", body: reqBody });
-      state.compare.cache.set(cacheKey, { diff: diffRes, preview: previewRes });
-      if (
-        state.detailPath !== modelPath ||
-        state.compare.selectedLayerId !== layerId ||
-        state.compare.oldVersion !== oldVer ||
-        state.compare.newVersion !== newVer
-      ) {
-        return;
-      }
-
-      state.compare.diff = diffRes;
-      state.compare.preview = previewRes;
-      renderCompareLayersList();
+      const diff = await apiRequest("/api/ws/model/diff", { method: "POST", body });
+      if (!current()) return;
+      const preview = await apiRequest("/api/ws/model/restore/preview", { method: "POST", body });
+      if (!current()) return;
+      state.compare.diff = diff;
+      state.compare.preview = preview;
+      state.compare.targetUnits = diff.target_units || "Millimeters";
       renderDiffAndPreview();
-    } catch (err) {
-      if (state.compare.selectedLayerId !== layerId || state.detailPath !== modelPath) return;
-      showToast(err.message, "error");
-      showDiffPanelState("empty");
+    } catch (error) {
+      if (!current()) return;
+      showToast(error.message, "error");
+      resetRestoreDetails();
     }
   }
 
@@ -432,8 +457,8 @@ import {
 
     showDiffPanelState("content");
 
-    const layer = preview.layer || diff.layer || state.compare.layers.find((l) => l.id === state.compare.selectedLayerId) || {};
-    const title = layerDisplayName(layer);
+    const layer = preview.layer || diff.layer || {};
+    const title = layer.new?.full_path || layer.old?.full_path || "未命名图层";
     dom.diffLayerTitle.textContent = title;
 
     if (layer.renamed || layer.full_path_changed) {
@@ -585,24 +610,28 @@ import {
       dom.restorePlanTitle.textContent = `恢复预览：将${phrases.join("，")}`;
       dom.restorePlanTitle.classList.remove("is-blocked");
       dom.restorePlanSub.textContent = `从 ${state.compare.oldVersion} 生成「${title}」局部恢复确认副本，不会污染模型目录或立即改动原文件`;
-      dom.stageRestoreBtn.disabled = false;
+      dom.stageRestoreBtn.disabled = !state.health.rhino_online || Boolean(dom.stageRestoreBtn.dataset.origHtml);
     }
   }
 
+  function canStageCurrentRestore() {
+    const preview = state.compare.preview;
+    return preview?.can_execute && ["add", "replace", "delete"].some((key) => preview.counts?.[key] > 0);
+  }
+
   async function stageRestoreCurrentLayer() {
-    if (!state.wsRoot || !state.detailPath || !state.compare.selectedLayerId) return;
+    if (!state.wsRoot || !state.detailPath || !state.compare.selectedLayerId
+        || !state.health.rhino_online || !canStageCurrentRestore()) return;
+    const body = {
+      ws: state.wsRoot, path: state.detailPath, old: state.compare.oldVersion,
+      new: state.compare.newVersion, layer: state.compare.selectedLayerId,
+    };
     setButtonBusy(dom.stageRestoreBtn, true, "正在生成确认副本…");
     try {
       const res = await apiRequest("/api/ws/model/restore/stage", {
-        method: "POST",
-        body: {
-          ws: state.wsRoot,
-          path: state.detailPath,
-          old: state.compare.oldVersion,
-          new: state.compare.newVersion,
-          layer: state.compare.selectedLayerId,
-        },
+        method: "POST", body,
       });
+      if (state.wsRoot !== body.ws || state.detailPath !== body.path) return;
       if (res.detail) {
         state.detailData = res.detail;
         renderPendingRestoresBanner(res.detail);
@@ -615,10 +644,11 @@ import {
       showToast(err.message, "error");
     } finally {
       setButtonBusy(dom.stageRestoreBtn, false);
+      renderCompareOnlineState();
     }
   }
 
 export {
-  pairKey, populateModelCompareSelectors, renderDiffAndPreview, runCompareLayers,
-  stageRestoreCurrentLayer,
+  fetchSavedLayerChanges, pairKey, populateModelCompareSelectors, renderCompareOnlineState,
+  renderDiffAndPreview, renderLayerChanges, resetModelCompare, runCompareLayers, stageRestoreCurrentLayer,
 };

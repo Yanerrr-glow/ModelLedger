@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/css/file-detail.css" />
   <link rel="stylesheet" href="/css/workspace-actions.css" />
   <link rel="stylesheet" href="/css/script-detail.css" />
+  <link rel="stylesheet" href="/css/issues.css" />
   <link rel="stylesheet" href="/css/responsive.css" />
 </head>
 <body>
@@ -227,6 +228,10 @@
           <span>协作签出</span>
           <span id="checkoutCountBadge" class="tab-badge hidden">0</span>
         </button>
+        <button type="button" class="segmented-btn" data-tab="issues" role="tab" aria-selected="false">
+          <svg class="icon icon-sm"><use href="#icon-file-text" /></svg>
+          <span>议题</span>
+        </button>
       </div>
     </nav>
 
@@ -261,9 +266,17 @@
               <span class="kv-label">文档状态</span>
               <span class="mini-pill warn">有未保存修改</span>
             </div>
-            <p class="field-hint popover-hint">
-              开启 Rhino 8 并启用本机连接后即可对 .3dm 模型提交版本、对比图层及局部恢复；离线时仍可完整浏览项目目录、图片、文档，并离线管理 Grasshopper 脚本版本与参数恢复。
-            </p>
+            <div class="auto-record-setting">
+              <div class="kv-row">
+                <label for="autoRecordSwitch">由 ModelLedger 接管 Agent 编辑</label>
+                <button id="autoRecordSwitch" type="button" role="switch" aria-checked="false"
+                        aria-label="由 ModelLedger 接管 Agent 编辑" aria-describedby="autoRecordHint" disabled>
+                  <span id="autoRecordState" aria-live="polite">读取中</span>
+                  <span class="switch-track" aria-hidden="true"></span>
+                </button>
+              </div>
+              <p class="field-hint" id="autoRecordHint">对所有通过 ModelLedger MCP 编辑的受管 Rhino 模型，自动建立检查点，按会话分组。</p>
+            </div>
           </div>
           <div class="popover-footer">
             <button type="button" id="refreshHealthBtn" class="btn btn-primary btn-sm">
@@ -321,6 +334,7 @@
     </section>
 
     <!-- include:partials/workspace-panels.html -->
+    <!-- include:partials/issues.html -->
   </main>
 
   <!-- include:partials/modals.html -->

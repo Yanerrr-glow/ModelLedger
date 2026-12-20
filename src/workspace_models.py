@@ -11,27 +11,41 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 if __package__:
-    from .ledger_core import Ledger, LedgerBlocked, LedgerConflict, sha256, timestamp
+    from .workspace_issues import WorkspaceIssues
+    from .ledger_core import Ledger, LedgerBlocked, LedgerConflict, LedgerError, sha256, timestamp
     from .modelledger_rhino import execute as execute_restore
     from .rhino_adapter import RhinoAdapter
     from .rhino_host import RhinoConnectionError
-    from .rhino_preview import VERSION_ID, RhinoOpenError, cache_path, probe_rhino, read_version_cache
+    from .rhino_layer_changes import compare_layer_caches, compare_layer_indexes
+    from .rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, probe_rhino, read_layer_index,
+                                read_version_cache, rebuild_layer_index)
     from .storage_backend import remove_tree
     from .workspace_common import (
         IMAGES, MODEL_ID, RESTORE_ID, WorkspaceError, checked_path, file_info, head_record,
         info_at, kind_of, path_key, read_json, write_json,
     )
 else:
-    from ledger_core import Ledger, LedgerBlocked, LedgerConflict, sha256, timestamp
+    from workspace_issues import WorkspaceIssues
+    from ledger_core import Ledger, LedgerBlocked, LedgerConflict, LedgerError, sha256, timestamp
     from modelledger_rhino import execute as execute_restore
     from rhino_adapter import RhinoAdapter
     from rhino_host import RhinoConnectionError
-    from rhino_preview import VERSION_ID, RhinoOpenError, cache_path, probe_rhino, read_version_cache
+    from rhino_layer_changes import compare_layer_caches, compare_layer_indexes
+    from rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, probe_rhino, read_layer_index,
+                               read_version_cache, rebuild_layer_index)
     from storage_backend import remove_tree
     from workspace_common import (
         IMAGES, MODEL_ID, RESTORE_ID, WorkspaceError, checked_path, file_info, head_record,
         info_at, kind_of, path_key, read_json, write_json,
     )
+
+
+MODEL_STATUS_ERRORS = (LedgerError, OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration)
+
+
+def model_status_error(exc):
+    reason = str(exc) or "找不到当前位置的版本记录"
+    return f"无法读取模型状态，当前版本和签出情况未知。{reason}"
 
 
 class WorkspaceModelsMixin:
@@ -44,34 +58,50 @@ class WorkspaceModelsMixin:
         return Ledger(root, adapter, version_cache=adapter.version_cache if cache else None)
 
     def _model_states(self, project):
-        models = {}
-        for model_id, model in project["models"].items():
-            try:
-                path = self._path(model["rel_path"])
-            except WorkspaceError:
-                path = None
-            ledger = self._ledger(model_id)
-            state = ledger.status()
-            info = info_at(path) if path else None
-            exists = info is not None and stat.S_ISREG(info.st_mode)
-            try:
-                dirty = exists and sha256(path) != head_record(state)["sha256"]
-            except FileNotFoundError:
-                exists = dirty = False
-            models[model_id] = {**model, "ledger": ledger, "state": state, "exists": exists, "dirty": dirty}
-        return models
+        return {model_id: self._model_state(model) for model_id, model in project["models"].items()}
 
-    def _version_view(self, ledger, record):
-        meta = read_version_cache(ledger.root, record)
+    def _model_status(self, model, ledger):
+        state = ledger.status()
+        head = head_record(state)
+        if not all(isinstance(head[key], str) for key in ("version_id", "message", "sha256")):
+            raise ValueError("当前版本记录无效")
+        return state, head, self._checkout_summary(model, state)
+
+    def _model_state(self, model):
+        try:
+            path = self._path(model["rel_path"])
+        except WorkspaceError:
+            path = None
+        ledger = self._ledger(model["model_id"])
+        state, head, checkouts = self._model_status(model, ledger)
+        info = info_at(path) if path else None
+        exists = info is not None and stat.S_ISREG(info.st_mode)
+        try:
+            dirty = exists and sha256(path) != head["sha256"]
+        except FileNotFoundError:
+            exists = dirty = False
+        return {**model, "ledger": ledger, "state": state, "head": head, "exists": exists, "dirty": dirty,
+                "workspace_checkouts": checkouts}
+
+    def _version_view(self, ledger, record, *, summary=False):
+        meta = read_version_cache(ledger.root, record, require_preview=not summary)
         url = None
-        if meta:
+        if meta and meta["preview_file"]:
             query = urlencode({"ws": str(self.root), "model_id": ledger.root.name,
                                "version": record["version_id"], "token": record["sha256"]})
             url = f"/api/ws/model/preview?{query}"
-        return {**record, "meta": meta, "has_preview": meta is not None, "preview_url": url,
+        view = {**record, "meta": meta, "has_preview": url is not None, "preview_url": url,
                 "preview_kind": meta["preview_kind"] if meta else None}
+        if summary:
+            view["has_layer_index"] = read_layer_index(ledger.root, record) is not None
+            if meta is not None:
+                if not view["has_layer_index"] and meta.get("layer_index_deferred"):
+                    view["layer_index_deferred"] = True
+                counts = ("units", "layer_count", "object_count", "file_object_count", "block_definition_count")
+                view["meta"] = {key: meta.get(key) for key in counts}
+        return view
 
-    def _detail(self, project, relative, model=None):
+    def _detail(self, project, relative, model=None, *, isolate_unreadable=False):
         path = self._path(relative)
         info = info_at(path)
         zone, milestone = self._zone(project, relative)
@@ -86,23 +116,29 @@ class WorkspaceModelsMixin:
                   "in_milestone": milestone is not None, **file_info(info),
                   "rename_candidates": [], "pending_restores": []}
         if model:
-            ledger = self._ledger(model["model_id"])
-            state = ledger.status()
-            head = self._version_view(ledger, head_record(state))
-            dirty = info is not None and sha256(path) != head["sha256"]
-            result.update(model_id=model["model_id"], pending_restores=self._pending(ledger),
-                          preview_url=head["preview_url"], meta=head["meta"],
-                          status={**state, "ok": True, "repo": str(ledger.root), "name": path.name,
-                                  "working_file": str(path), "working_file_exists": info is not None,
-                                  "working_file_dirty": dirty,
-                                  "versions": [self._version_view(ledger, row) for row in state["versions"]]})
+            result["model_id"] = model["model_id"]
+            try:
+                ledger = self._ledger(model["model_id"])
+                state, current, _ = self._model_status(model, ledger)
+                versions = [self._version_view(ledger, row, summary=True) for row in state["versions"]]
+                head = next(row for row in versions if row["version_id"] == current["version_id"])
+                dirty = info is not None and sha256(path) != current["sha256"]
+                result.update(pending_restores=self._pending(ledger), preview_url=head["preview_url"], meta=head["meta"],
+                              status={**state, "ok": True, "repo": str(ledger.root), "name": path.name,
+                                      "working_file": str(path), "working_file_exists": info is not None,
+                                      "working_file_dirty": dirty, "versions": versions})
+            except MODEL_STATUS_ERRORS as exc:
+                if not isolate_unreadable:
+                    raise
+                result["status_error"] = model_status_error(exc)
+                result.pop("pending_restores")
         elif milestone:
             result.update(self._archived_view(project, milestone, relative))
         elif zone == "models":
             directory = relative.rpartition("/")[0]
             neighbors = {model_id: row for model_id, row in project["models"].items()
                          if path_key(row["rel_path"].rpartition("/")[0]) == path_key(directory)}
-            missing = self._missing(self._model_states({"models": neighbors}), directory)
+            missing = self._missing(self._catalog_models(neighbors), directory)
             result["rename_candidates"] = self._rename_candidates(path, missing)
         else:
             result["hint"] = "该模型不在「模型」工作分区内，未纳入版本管理"
@@ -110,13 +146,76 @@ class WorkspaceModelsMixin:
 
     def model_detail(self, rel_path):
         with self._locked() as project:
-            return self._detail(project, rel_path)
+            return self._detail(project, rel_path, isolate_unreadable=True)
+
+    def _registered_ledger(self, project, model_id):
+        if model_id not in project["models"]:
+            raise WorkspaceError(404, "找不到所选模型")
+        return self._ledger(model_id)
+
+    def model_version_layers(self, model_id, version):
+        with self._locked(recover=False) as project:
+            ledger = self._registered_ledger(project, model_id)
+            record = self._version(ledger.status(), version)
+            cache = read_version_cache(ledger.root, record, require_preview=False)
+            layers = cache["layers"] if cache is not None else None
+            if layers is None:
+                index = read_layer_index(ledger.root, record)
+                if index is not None:
+                    layers = [{field: row[field] for field in ("name", "full_path", "parent_layer_id", "object_count")}
+                              | {"id": key} for key, row in index["layers"].items()]
+            return {"version": version, "sha256": record["sha256"], "layers": layers}
+
+    def model_layer_changes(self, model_id, old, new):
+        with self._locked(recover=False) as project:
+            ledger = self._registered_ledger(project, model_id)
+            state = ledger.status()
+            before, after = (self._version(state, version) for version in (old, new))
+            a, b = (read_layer_index(ledger.root, record) for record in (before, after))
+            if a is not None and b is not None:
+                result = compare_layer_indexes(a, b)
+            else:
+                cache_a, cache_b = (read_version_cache(ledger.root, record, require_preview=False)
+                                    for record in (before, after))
+                result = compare_layer_caches(cache_a, cache_b, a, b)
+            return {"old": old, "new": new, **result}
+
+    def model_layer_index_plan(self, model_id):
+        with self._locked(recover=False) as project:
+            ledger = self._registered_ledger(project, model_id)
+            missing = [row["version_id"] for row in ledger.status()["versions"]
+                       if not row.get("expired") and read_layer_index(ledger.root, row) is None]
+            # Use the v27 File3dm backfill sample as a rough per-version estimate.
+            return {"versions": missing, "estimated_seconds": 15 * len(missing)}
+
+    def model_rebuild_layer_index(self, model_id, version):
+        with self._locked() as project:
+            ledger = self._registered_ledger(project, model_id)
+            record = self._version(ledger.status(), version)
+            if read_layer_index(ledger.root, record) is not None:
+                return {"version": version, "has_layer_index": True, "already_indexed": True}
+            self._online()
+            snapshot = ledger._version_path(record)
+            meta = read_version_cache(ledger.root, record, require_preview=False)
+            deferred = meta and meta.get("layer_index_deferred")
+        action = "preview_layer_index" if deferred else "layer_index"
+        captured = RhinoAdapter(self.rhino_port).workbench(action, snapshot=snapshot)
+        with self._locked() as project:
+            current = self._registered_ledger(project, model_id)
+            with current._locked():
+                row = current._read()["versions"].get(version)
+                if (current.root != ledger.root or not row or row.get("expired")
+                        or row["sha256"] != record["sha256"]
+                        or current._repo_path(row["snapshot"], "snapshots") != snapshot):
+                    raise LedgerConflict("补建期间快照已变化或被清理，请刷新后重试")
+                if read_layer_index(current.root, row) is not None:
+                    return {"version": version, "has_layer_index": True, "already_indexed": True}
+                rebuild_layer_index(current.root, snapshot, row, lambda _: captured)
+                return {"version": version, "has_layer_index": True, "already_indexed": False}
 
     def model_preview(self, model_id, version, token=None):
         with self._locked() as project:
-            if model_id not in project["models"]:
-                raise WorkspaceError(404, "找不到所选模型")
-            ledger = self._ledger(model_id)
+            ledger = self._registered_ledger(project, model_id)
             record = self._version(ledger.status(), version)
             if token is not None and token != record["sha256"]:
                 raise WorkspaceError(404, "预览标识已失效")
@@ -153,7 +252,7 @@ class WorkspaceModelsMixin:
                 raise WorkspaceError(409, "此模型已纳入版本管理")
             self._online()
             model_id = row["model_id"] if row else f"m_{uuid4().hex}"
-            ledger = self._ledger(model_id, RhinoAdapter(self.rhino_port), cache=True)
+            ledger = self._ledger(model_id, RhinoAdapter(self.rhino_port, defer_dense_index=True), cache=True)
             if row:
                 ledger.init(path, owner, message, request_id=request_id, name=path.name)
             else:
@@ -170,12 +269,213 @@ class WorkspaceModelsMixin:
             return {"model_id": model_id, "detail": self._detail(project, rel_path)}
 
     def record_model(self, rel_path, owner, message, request_id=None):
+        request_id = request_id or uuid4().hex
+
+        def response(project, result):
+            return {**result, "warnings": self._after_commit(project, ledger),
+                    "detail": self._detail(project, rel_path)}
+
         with self._locked() as project:
             path, row = self._require_tracked(project, rel_path)
-            self._online()
-            ledger = self._ledger(row["model_id"], RhinoAdapter(self.rhino_port), cache=True)
-            result = ledger.record(path, owner, request_id or uuid4().hex, message)
-            return {**result, "detail": self._detail(project, rel_path)}
+            self._guard_unsaved(path, self._online())
+            ledger = self._ledger(row["model_id"], RhinoAdapter(self.rhino_port, defer_dense_index=True), cache=True)
+            self._finish_pending_edit(ledger)
+            source = path.resolve()
+            with ledger._locked():
+                state, replay = ledger._record_state(source, owner, request_id, message)
+                head = state["versions"][state["head"]]
+            if replay is not None:
+                return response(project, replay)
+
+        # No project or ledger lock while copying the file and waiting for Rhino.
+        # The capture belongs to this private candidate, never to a predicted version ID.
+        with ledger._prepare_record(source, head) as prepared:
+            with self._locked() as project:
+                current, model = self._require_tracked(project, rel_path)
+                if model["model_id"] != row["model_id"] or current.resolve() != source:
+                    raise LedgerConflict("提交期间模型登记已变化，请刷新后重试")
+                self._guard_unsaved(current, self._online())
+                self._finish_pending_edit(ledger)
+                with ledger._locked():
+                    fresh, result = ledger._record_state(source, owner, request_id, message)
+                    if result is None:
+                        current_head = fresh["versions"][fresh["head"]]
+                        # The save watcher can have archived this exact save in the meantime.
+                        same_save = (fresh["head"] not in state["versions"]
+                                     and current_head["kind"] == "checkpoint"
+                                     and current_head.get("source") == "manual-save"
+                                     and current_head["parent_id"] == state["head"]
+                                     and current_head["sha256"] == prepared.digest)
+                        if (fresh["versions"].get(state["head"]) != head
+                                or fresh.get("working_file") != state.get("working_file")
+                                or (fresh["head"] != state["head"] and not same_save)):
+                            raise LedgerConflict("提交期间所在版本已变化，请刷新后重试")
+                        ledger._version_path(current_head)
+                        result = ledger._publish_record(fresh, prepared, source, owner, request_id, message)
+                return response(project, result)
+
+    @staticmethod
+    def _guard_unsaved(path, health):
+        active = health.get("active_document")
+        if health.get("modified") and active and path_key(Path(active).resolve()) == path_key(path):
+            raise LedgerConflict(f"Rhino 中的 {path.name} 有未保存修改，提交只读取磁盘文件。请先保存再提交")
+
+    def _finish_pending_edit(self, ledger):
+        """Called under project lock, before changing HEAD outside the router."""
+        current = self._internal("recovery", "current.json")
+        if not current.exists():
+            return
+        group_id = read_json(current)["id"]
+        group = read_json(self._internal("recovery", group_id + ".json"))
+        if group.get("model") != ledger.root.name:
+            return
+        if group["status"] in ("interrupted", "archive_failed"):
+            raise LedgerBlocked("请先核对中断的 Agent 编辑并用 ledger_finish 处理")
+        if group["status"] != "pending":
+            return
+        if not group.get("after", {}).get("checkpoint"):
+            raise LedgerBlocked("请先用 ledger_finish 结算待处理的恢复组")
+        if __package__:
+            from .rhino_recovery import Recovery
+        else:
+            from rhino_recovery import Recovery
+        recovery = Recovery(self.root, self.rhino_port, group["owner"], group["session"], locked_store=self)
+        recovery._settle(group)
+
+    def _clean_history(self, project, ledger):
+        model = ledger.root.name
+        keep = {r["version_id"] for m in project["milestones"] for r in m.get("models", [])
+                if r["model_id"] == model}
+        for path in (ledger.root / "staged").glob("rst_*.json"):
+            row = read_json(checked_path(ledger.root, ("staged", path.name), hidden=True))
+            keep.update((row["source_version"], row["target_version"]))
+        for path in self._internal("recovery").glob("*.json"):
+            group = read_json(self._internal("recovery", path.name))
+            if group.get("model") != model or group.get("status") in ("recorded", "unchanged", "boundary"):
+                continue
+            keep.update((group.get("head"), group.get("version")))
+            for item in [group, *group.get("edits", [])]:
+                for field in ("before", "after"):
+                    ref = item.get(field)
+                    keep.add(ref.get("checkpoint") if isinstance(ref, dict) else ref)
+        issues = WorkspaceIssues(self.root)
+        legacy = self._internal("issues.json")
+        refs = []
+        if legacy.exists():
+            items = read_json(legacy)["issues"]
+            for issue in items.values() if isinstance(items, dict) else items:
+                refs.extend(issue.get("references", []))
+        for doc in issues.documents():
+            refs.extend(doc.model_data()["references"])
+        for ref in refs:
+            if ref["model_id"] == model:
+                keep.update((ref["old_version"], ref["new_version"]))
+        return ledger.clean_checkpoints(keep)
+
+    def _after_commit(self, project, ledger):
+        try:
+            self._clean_history(project, ledger)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            # Never report an already committed version as failed.
+            return ["检查点清理暂缓：" + str(exc)]
+        return []
+
+    def _switch(self, path, model, ledger, key, owner):
+        status = ledger.status()
+        target = self._version(status, key)
+        snapshot = ledger._version_path(target)
+        if status["checkouts"]:
+            raise LedgerBlocked("有活动签出，无法切换分支")
+        self._guard_restore(path, snapshot)
+        previous = head_record(status)
+        if sha256(path) != previous["sha256"]:
+            previous = ledger.checkpoint(path, owner, uuid4().hex, "切换分支前自动备份",
+                                         source="switch-backup", expected_head=status["head"])["version"]
+        journal = self._internal("project-transaction.json")
+        opened = False
+        holding = ledger.root / "staged" / f"switch-{uuid4().hex}.3dm"
+
+        def guard():
+            nonlocal opened
+            if self._guard_restore(path, snapshot) == path_key(path):
+                # Rhino may hold this document open if switching back fails.
+                # Never expose the immutable snapshot as the editable document.
+                self._replace_copy(snapshot, holding, target["sha256"], holding.parent)
+                ledger.adapter.open_in_rhino(holding)
+                opened = True
+            if sha256(self._file(model["rel_path"], "model")) != previous["sha256"]:
+                raise LedgerConflict("切换期间工作文件已变化，请重试")
+
+        with ledger._locked():
+            state = ledger._read()
+            if state["head"] != previous["version_id"] or state["checkouts"]:
+                raise LedgerConflict("当前位置或签出已变化")
+            ledger._version_path(state["versions"][key])
+            write_json(journal, dict(operation="switch", model_id=model["model_id"], target=key,
+                                     previous=state["head"], digest=target["sha256"]))
+            self._replace_copy(snapshot, path, target["sha256"], ledger.root / "staged", guard=guard)
+            state["head"] = key
+            state["watch_baseline"] = ledger.file_stamp(path)
+            state.pop("draft", None)
+            ledger._save(state)
+            journal.unlink()
+        if opened:
+            try:
+                ledger.adapter.open_in_rhino(path)
+            except (RhinoConnectionError, RhinoOpenError) as exc:
+                raise LedgerConflict("已切换工作文件，Rhino 重开失败，请手动打开工作文件") from exc
+            try:
+                if sha256(holding) == target["sha256"]:
+                    holding.unlink()
+            except OSError:
+                pass
+
+    def model_history(self, rel_path, data):
+        action, key = data.get("action"), data.get("version")
+        owner = data.get("owner") or "本机设计师"
+        if not isinstance(owner, str):
+            raise WorkspaceError(400, "操作人无效")
+        with self._locked() as project:
+            path, model = self._require_tracked(project, rel_path, exists=action == "switch")
+            adapter = RhinoAdapter(self.rhino_port, defer_dense_index=action == "promote")
+            ledger = self._ledger(model["model_id"], adapter, cache=True)
+            extra = {}
+            if action in ("switch", "promote"):
+                self._finish_pending_edit(ledger)
+            if action == "settings":
+                with ledger._locked():
+                    state = ledger._read()
+                    enabled = data.get("enabled", state.get("manual_save", True))
+                    days = data.get("days", state.get("retention_days", 7))
+                    if type(enabled) is not bool or type(days) is not int or not 1 <= days <= 36500:
+                        raise WorkspaceError(400, "开关或保留天数无效")
+                    if enabled != state.get("manual_save", True):
+                        state["watch_baseline"] = ledger.file_stamp(path)
+                    state.update(manual_save=enabled, retention_days=days)
+                    ledger._save(state)
+            elif action == "clean":
+                extra["cleaned"] = self._clean_history(project, ledger)
+            elif action == "switch":
+                self._switch(path, model, ledger, key, owner)
+            elif action == "edit":
+                fields = ("message", "branch_label", "pinned", "parent_id")
+                ledger.edit_node(key, owner, {k: data[k] for k in fields if k in data})
+            elif action == "promote":
+                self._online()
+                message = data.get("message") or "提交检查点"
+                if not isinstance(message, str):
+                    raise WorkspaceError(400, "提交说明无效")
+                extra["version"] = ledger.promote(key, owner, message)
+                extra["warnings"] = self._after_commit(project, ledger)
+            elif action == "preview":
+                self._online()
+                row = self._version(ledger.status(), key)
+                if not read_version_cache(ledger.root, row):
+                    with ledger.adapter.version_cache(ledger.root, ledger._version_path(row), row):
+                        pass
+            else:
+                raise WorkspaceError(400, "未知版本树操作")
+            return {**extra, "detail": self._detail(project, rel_path)}
 
     def relink_model(self, model_id, new_path):
         with self._locked() as project:
@@ -344,13 +644,16 @@ class WorkspaceModelsMixin:
             if row["restore_id"] != restore_id or row["staged_path"] != str(output) or row["sha256"] != digest:
                 raise LedgerConflict("恢复确认副本的内容已改变，请重新生成确认副本")
             self._guard_restore(path, output)
+            self._finish_pending_edit(ledger)
             previous = head_record(state)
             working_digest = sha256(path)
             if working_digest == digest:
                 raise LedgerConflict("当前工作文件与恢复确认副本完全一致")
             backup = None
             if working_digest != previous["sha256"]:
-                result = ledger.record(path, owner, f"backup:{restore_id}:{uuid4().hex}", "自动备份：应用局部恢复前")
+                result = ledger.checkpoint(path, owner, f"backup:{restore_id}:{uuid4().hex}",
+                                           "自动备份：应用局部恢复前", source="restore-backup",
+                                           expected_head=state["head"])
                 previous = result["version"]
                 backup = previous["version_id"]
 
@@ -377,9 +680,12 @@ class WorkspaceModelsMixin:
                                        f'局部恢复「{row["layer_name"]}」图层（自 {row["source_version"]}）')
             finally:
                 cleanup_pending = self._recover(project, adapter=ledger.adapter)
+            warnings = self._after_commit(project, ledger)
+            if cleanup_pending:
+                warnings.append("恢复已应用，Rhino 释放确认副本后将清理该文件")
             return {"applied": True, "backup_version": backup, "new_version": result["version"]["version_id"],
                     "detail": self._detail(project, rel_path),
-                    **({"warnings": ["恢复已应用，Rhino 释放确认副本后将清理该文件"]} if cleanup_pending else {})}
+                    "warnings": warnings}
 
     def restore_discard(self, rel_path, restore_id):
         with self._locked() as project:
@@ -397,6 +703,7 @@ class WorkspaceModelsMixin:
             _, model = self._require_tracked(project, rel_path, exists=False)
             self._online()
             ledger = self._ledger(model["model_id"], RhinoAdapter(self.rhino_port))
+            self._finish_pending_edit(ledger)
             checkout = ledger.checkout(owner, [] if selectors is None else selectors,
                                        include_structure=bool(include_structure))
             return {"checkout": checkout, "detail": self._detail(project, rel_path)}
@@ -416,7 +723,8 @@ class WorkspaceModelsMixin:
             self._online()
             ledger = self._ledger(model["model_id"], RhinoAdapter(self.rhino_port), cache=True)
             result = ledger.checkin(owner, checkout_id, request_id or uuid4().hex, message)
-            return {**result, "detail": self._detail(project, rel_path)}
+            return {**result, "warnings": self._after_commit(project, ledger),
+                    "detail": self._detail(project, rel_path)}
 
     def release_model(self, rel_path, checkout_id, owner):
         with self._locked() as project:

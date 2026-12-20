@@ -6,6 +6,7 @@ import { renderScriptDetailOnlineState } from "./script-detail.js";
 import { dom, state } from "./state.js";
 import { baseName, escapeHtml, formatRelativeTime, shortRhinoVersion, showToast } from "./utils.js";
 import { loadDirectory } from "./workspace-tree.js";
+import { resetIssues, loadIssues } from "./issues.js";
 
   // ==================== 顶部栏 & 健康检测 ====================
   function normalizeHealth(data) {
@@ -78,7 +79,7 @@ import { loadDirectory } from "./workspace-tree.js";
 
     dom.projectBreadcrumb.classList.toggle("hidden", !hasWs);
     dom.mainNav.classList.toggle("hidden", !inWorkspace);
-    dom.topPackageMilestoneBtn.classList.toggle("hidden", !inWorkspace);
+    dom.topPackageMilestoneBtn.classList.toggle("hidden", !inWorkspace || Boolean(state.workspace?.issues_only));
     dom.switchProjectBtn.classList.toggle("hidden", !hasWs);
 
     if (hasWs) {
@@ -94,11 +95,14 @@ import { loadDirectory } from "./workspace-tree.js";
       const ckCount = state.workspace.active_checkout_count != null
         ? state.workspace.active_checkout_count
         : state.allCheckouts.length;
-      dom.checkoutCountBadge.textContent = String(ckCount);
-      dom.checkoutCountBadge.classList.toggle("hidden", ckCount === 0);
+      const unknownCheckouts = state.workspace.model_warnings?.some((warning) => warning.status_error);
+      dom.checkoutCountBadge.textContent = unknownCheckouts ? (ckCount ? `${ckCount}+` : "?") : String(ckCount);
+      dom.checkoutCountBadge.title = unknownCheckouts ? "部分模型的签出情况未知" : "";
+      dom.checkoutCountBadge.classList.toggle("hidden", ckCount === 0 && !unknownCheckouts);
     }
 
     document.querySelectorAll(".segmented-btn").forEach((btn) => {
+      btn.classList.toggle("hidden", Boolean(state.workspace?.issues_only) && btn.dataset.tab !== "issues");
       const active = btn.dataset.tab === state.activeTab;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
@@ -111,6 +115,7 @@ import { loadDirectory } from "./workspace-tree.js";
     dom.viewFiles.classList.toggle("hidden", inWelcome || state.activeTab !== "files");
     dom.viewMilestones.classList.toggle("hidden", inWelcome || state.activeTab !== "milestones");
     dom.viewCheckouts.classList.toggle("hidden", inWelcome || state.activeTab !== "checkouts");
+    document.getElementById("viewIssues").classList.toggle("hidden", inWelcome || state.activeTab !== "issues");
     renderTopbarNavigation();
   }
 
@@ -242,13 +247,16 @@ import { loadDirectory } from "./workspace-tree.js";
     state.wsRoot = wsSummary.root;
     state.workspace = wsSummary;
     state.view = "workspace";
-    state.activeTab = "files";
+    state.activeTab = wsSummary.issues_only ? "issues" : "files";
+    resetIssues();
     state.filesLevel = "directory";
     state.dirPath = "";
     state.detailPath = "";
     state.detailKind = "";
     state.detailData = null;
-    state.compare.cache.clear();
+    state.versionLayers.clear();
+    state.compare.compareSeq += 1;
+    state.compare.restoreSeq += 1;
     state.compare.loadedPairKey = "";
     state.compare.modelPath = "";
     state.script.diffCache.clear();
@@ -263,7 +271,8 @@ import { loadDirectory } from "./workspace-tree.js";
 
     updateVisibleViews();
     syncOnlineDependentUI();
-    await loadDirectory("");
+    if (wsSummary.issues_only) await loadIssues();
+    else await loadDirectory("");
   }
 
 export {

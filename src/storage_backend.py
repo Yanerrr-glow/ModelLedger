@@ -3,13 +3,20 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
+from typing import BinaryIO, Callable
 from uuid import uuid4
+
+if __package__:
+    from .staging_lease import leased_directory, lease_subprocess_kwargs
+else:
+    from staging_lease import leased_directory, lease_subprocess_kwargs
 
 
 STORAGE_AUTO = "auto"
@@ -18,6 +25,15 @@ STORAGE_LOCAL = "local"
 ZERO_OID = "0" * 40
 _OID_RE = re.compile(r"[0-9a-f]{40}\Z")
 _VERSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_BLOB_GIT_OPTIONS = ("-c", "core.bigFileThreshold=1m", "-c", "pack.compression=1")
+_GIT_TIMEOUT_SECONDS = 60
+# Allow for blob transfers as slow as 8 MiB/s, with the usual startup allowance.
+_BLOB_BYTES_PER_SECOND = 8 * 1024 * 1024
+
+
+def _blob_timeout_seconds(size_bytes: int) -> int:
+    transfer_seconds = (size_bytes + _BLOB_BYTES_PER_SECOND - 1) // _BLOB_BYTES_PER_SECOND
+    return _GIT_TIMEOUT_SECONDS + transfer_seconds
 
 
 class StorageBackendError(RuntimeError):
@@ -33,6 +49,8 @@ class GitStagedCommit:
     parent_commit: str | None
     refs_committed: bool
     created_objects: tuple[Path, ...]
+    previous_main: str | None = None
+    pending_ref: str | None = None
 
 
 def _subprocess_kwargs():
@@ -169,10 +187,13 @@ class GitSnapshotStore:
         args: list[str],
         *,
         data: bytes | None = None,
+        stdout: int | BinaryIO = subprocess.PIPE,
         git_dir: Path | None = None,
         use_git_dir: bool = True,
         env_extra: dict[str, str] | None = None,
         check: bool = True,
+        timeout: int = _GIT_TIMEOUT_SECONDS,
+        child_options: dict | None = None,
     ) -> subprocess.CompletedProcess:
         exe = self._require_git()
         target_dir = self.git_dir if git_dir is None else git_dir
@@ -185,10 +206,11 @@ class GitSnapshotStore:
                 cmd,
                 input=data,
                 stdin=subprocess.DEVNULL if data is None else None,
-                stdout=subprocess.PIPE,
+                stdout=stdout,
                 stderr=subprocess.PIPE,
                 env=_clean_git_env(env_extra),
-                timeout=60,
+                timeout=timeout,
+                **(child_options or {}),
                 **_subprocess_kwargs(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
@@ -200,6 +222,39 @@ class GitSnapshotStore:
 
     def _object_path(self, oid: str) -> Path:
         return self.git_dir / "objects" / oid[:2] / oid[2:]
+
+    def _stage_blob(self, candidate: Path, expected_blob: str, created_objects: list[Path]) -> None:
+        objects_dir = self.git_dir / "objects"
+        with leased_directory(objects_dir, ".blob-") as quarantine:
+            # Both the input and the quarantine must survive a killed parent.
+            with lease_subprocess_kwargs(quarantine, candidate.parent) as options:
+                proc = self._run(
+                    [*_BLOB_GIT_OPTIONS, "hash-object", "-w", "--no-filters", "--", str(candidate.absolute())],
+                    child_options=options, timeout=_blob_timeout_seconds(candidate.stat().st_size),
+                    env_extra={
+                        "GIT_OBJECT_DIRECTORY": str(quarantine),
+                        "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(objects_dir.as_posix(), ensure_ascii=False),
+                    },
+                )
+            if proc.stdout.strip() != expected_blob.encode("ascii"):
+                raise StorageBackendError("git blob 对象哈希不一致")
+            # Git streams large files into a pack. Install the index last, so
+            # readers never discover a partial pack. An existing object found
+            # via alternates can leave the quarantine empty.
+            staged = quarantine / expected_blob[:2] / expected_blob[2:]
+            files = [staged] if staged.is_file() else []
+            for pack in (quarantine / "pack").glob("pack-*.pack"):
+                files.append(pack)
+                rev = pack.with_suffix(".rev")
+                if rev.exists():
+                    files.append(rev)
+                files.append(pack.with_suffix(".idx"))
+            for source in files:
+                target = objects_dir / source.relative_to(quarantine)
+                if not target.exists():
+                    target.parent.mkdir(exist_ok=True)
+                    source.rename(target)
+                    created_objects.append(target)
 
     def _validate_existing_repo(self, target_dir: Path) -> None:
         proc = self._run(["rev-parse", "--is-bare-repository"], git_dir=target_dir, check=False)
@@ -243,6 +298,78 @@ class GitSnapshotStore:
     def cleanup_store(self) -> None:
         remove_tree(self.git_dir)
 
+    @staticmethod
+    def history_hash(versions):
+        """Bind the full ordered formal history, independent of local checkpoints and HEAD."""
+        digest = hashlib.sha256()
+        for key, row in versions.items():
+            if row.get("kind") == "checkpoint" and not row.get("git_commit"):
+                continue
+            # _read supplies the default kind for older repositories.
+            normalized = {"kind": "version", **row}
+            digest.update(json.dumps([key, normalized], sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True).encode("ascii"))
+            digest.update(b"\n")
+        return "history-v2-" + digest.hexdigest()
+
+    @staticmethod
+    def _pending_ref(version, previous, commit, state_hash):
+        # Bind the intent to publication order, independent of the branch parent.
+        token = hashlib.sha256(f"{version}:{previous}:{commit}:{state_hash}".encode("ascii")).hexdigest()
+        return f"refs/modelledger/pending/{version}-{token}"
+
+    def finish_publish(self, staged):
+        if staged.pending_ref:
+            self._run(["update-ref", "--no-deref", "-d", staged.pending_ref, staged.commit_oid])
+
+    def recover_publish(self, state_path: Path):
+        """Called under transaction.lock. Never infer ownership from commit ancestry."""
+        self._validate_existing_repo(self.git_dir)
+        rows = self._run(["for-each-ref", "--format=%(refname) %(objectname) %(symref)",
+                          "refs/modelledger/pending/"])
+        if rows.stderr:
+            raise StorageBackendError("Git 待发布引用异常，保留现场，请人工核对")
+        lines = rows.stdout.decode("utf-8").splitlines()
+        if not lines:
+            return
+        if len(lines) != 1 or len(lines[0].split()) != 2:
+            raise StorageBackendError("Git 待发布引用不唯一或异常，请人工核对")
+        pending, commit = lines[0].split()
+        version, _, token = pending.rsplit("/", 1)[-1].rpartition("-")
+        _validate_version_id(version)
+        _validate_oid(commit, "pending")
+        if not re.fullmatch(r"[0-9a-f]{64}", token) or pending != f"refs/modelledger/pending/{version}-{token}":
+            raise StorageBackendError("待发布标记格式异常，请人工核对")
+        try:
+            raw = state_path.read_bytes()
+        except FileNotFoundError:
+            raw = None
+        state = json.loads(raw) if raw is not None else {"versions": {}}
+        versions = state["versions"]
+        if raw is not None and state.get("storage_backend") != STORAGE_GIT:
+            raise StorageBackendError("待发布标记与账本后端不符，请人工核对")
+        version_ref = f"refs/modelledger/versions/{version}"
+        if version in versions:
+            if versions[version].get("git_commit") != commit:
+                raise StorageBackendError("已发布版本与待发布引用不符，请人工核对")
+            # State replacement succeeded. Only retire the marker.
+            ops = f"verify refs/heads/main {commit}\nverify {version_ref} {commit}"
+        else:
+            previous = next((v["git_commit"] for v in reversed(versions.values())
+                             if v.get("git_commit")), ZERO_OID)
+            _validate_oid(previous, "previous_main")
+            # A v1 token can only match the original exact bytes. No inference of
+            # v1 history from a changed ledger. The v2 hash has a separate domain.
+            hashes = (self.history_hash(versions), hashlib.sha256(raw).hexdigest()) if raw is not None else ("init",)
+            if not any(pending == self._pending_ref(version, previous, commit, value) for value in hashes):
+                raise StorageBackendError("账本已变化，拒绝自动撤回 Git 引用，请人工核对")
+            main = (f"delete refs/heads/main {commit}" if previous == ZERO_OID
+                    else f"update refs/heads/main {previous} {commit}")
+            ops = f"{main}\ndelete {version_ref} {commit}"
+        txn = f"start\n{ops}\ndelete {pending} {commit}\ncommit\n".encode("ascii")
+        if self._run(["update-ref", "--no-deref", "--stdin"], data=txn, check=False).returncode:
+            raise StorageBackendError("Git 引用已变化，保留数据，请人工核对 main 与版本引用")
+
     def stage_commit(
         self,
         candidate: Path,
@@ -252,6 +379,10 @@ class GitSnapshotStore:
         message: str,
         timestamp_iso: str,
         parent_commit: str | None,
+        previous_main: str | None = None,
+        expected_blob: str | None = None,
+        state_hash: str | None = None,
+        before_refs: Callable[[], None] | None = None,
     ) -> GitStagedCommit:
         """Write immutable blob/tree/commit into gitstore.git and update refs in one CAS transaction."""
         _validate_version_id(version_id)
@@ -269,21 +400,23 @@ class GitSnapshotStore:
         if any(ch in entry_name for ch in ("/", "\\", "\n", "\r", "\0", "\t")):
             raise StorageBackendError(f"快照后缀无效：{candidate.suffix}")
 
-        data = candidate.read_bytes()
+        if expected_blob is None:
+            with candidate.open("rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                digest = hashlib.sha1(f"blob {size}\0".encode("ascii"))
+                expected_blob = hashlib.file_digest(stream, lambda: digest).hexdigest()
+        else:
+            _validate_oid(expected_blob, "blob")
         created_objects: list[Path] = []
         commit_oid = ""
         blob_oid = ""
         tree_oid = ""
+        pending_ref = None
+        refs_attempted = False
         refs_committed = False
         try:
-            expected_blob = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
-            blob_path = self._object_path(expected_blob)
-            blob_existed = blob_path.exists()
-            blob_oid = self._run(["hash-object", "-w", "--stdin"], data=data).stdout.decode("ascii").strip()
-            if blob_oid != expected_blob:
-                raise StorageBackendError("git blob 对象哈希不一致")
-            if not blob_existed and blob_path.exists():
-                created_objects.append(blob_path)
+            self._stage_blob(candidate, expected_blob, created_objects)
+            blob_oid = expected_blob
 
             tree_body = f"100644 {entry_name}\0".encode("utf-8") + bytes.fromhex(blob_oid)
             expected_tree = hashlib.sha1(f"tree {len(tree_body)}\0".encode("ascii") + tree_body).hexdigest()
@@ -318,14 +451,20 @@ class GitSnapshotStore:
             if not commit_existed and commit_path.exists():
                 created_objects.append(commit_path)
 
-            old_ref = parent_commit if parent_commit else ZERO_OID
+            old_ref = _validate_oid(previous_main or parent_commit or ZERO_OID, "previous_main")
+            if state_hash is not None:
+                pending_ref = self._pending_ref(version_id, old_ref, commit_oid, state_hash)
+            witness = f"create {pending_ref} {commit_oid}\n" if pending_ref else ""
             txn = (
                 "start\n"
                 f"update refs/heads/main {commit_oid} {old_ref}\n"
                 f"create refs/modelledger/versions/{version_id} {commit_oid}\n"
-                "commit\n"
+                f"{witness}commit\n"
             ).encode("ascii")
-            self._run(["update-ref", "--stdin"], data=txn)
+            if before_refs is not None:
+                before_refs()
+            refs_attempted = True
+            self._run(["update-ref", "--no-deref", "--stdin"], data=txn)
             refs_committed = True
             return GitStagedCommit(
                 commit_oid=commit_oid,
@@ -333,16 +472,25 @@ class GitSnapshotStore:
                 tree_oid=tree_oid,
                 version_id=version_id,
                 parent_commit=parent_commit,
-                refs_committed=True,
+                previous_main=previous_main,
+                refs_committed=True, pending_ref=pending_ref,
                 created_objects=tuple(created_objects),
             )
-        except Exception:
+        except Exception as exc:
+            # A lost subprocess response can mean the transaction already committed.
+            # Preserve its objects until recovery can inspect the witness.
+            if refs_attempted and pending_ref:
+                raise StorageBackendError(
+                    "Git 发布未确认，已保留对象。请重试，若仍失败请核对 main、版本引用和账本，"
+                    f"无发布标记的旧仓不会自动撤回引用。{exc}"
+                ) from exc
             rollback_target = GitStagedCommit(
                 commit_oid=commit_oid,
                 blob_oid=blob_oid,
                 tree_oid=tree_oid,
                 version_id=version_id,
                 parent_commit=parent_commit,
+                previous_main=previous_main,
                 refs_committed=refs_committed,
                 created_objects=tuple(created_objects),
             )
@@ -360,13 +508,15 @@ class GitSnapshotStore:
         if staged.refs_committed and _OID_RE.fullmatch(staged.commit_oid):
             _validate_version_id(staged.version_id)
             version_ref = f"refs/modelledger/versions/{staged.version_id}"
-            if staged.parent_commit is None:
+            previous = staged.previous_main or staged.parent_commit
+            if previous is None:
                 main_op = f"delete refs/heads/main {staged.commit_oid}"
             else:
-                _validate_oid(staged.parent_commit, "parent_commit")
-                main_op = f"update refs/heads/main {staged.parent_commit} {staged.commit_oid}"
-            txn = f"start\ndelete {version_ref} {staged.commit_oid}\n{main_op}\ncommit\n".encode("ascii")
-            proc = self._run(["update-ref", "--stdin"], data=txn, check=False)
+                _validate_oid(previous, "previous_main")
+                main_op = f"update refs/heads/main {previous} {staged.commit_oid}"
+            witness = f"delete {staged.pending_ref} {staged.commit_oid}\n" if staged.pending_ref else ""
+            txn = f"start\ndelete {version_ref} {staged.commit_oid}\n{main_op}\n{witness}commit\n".encode("ascii")
+            proc = self._run(["update-ref", "--no-deref", "--stdin"], data=txn, check=False)
             refs_reverted = proc.returncode == 0
             if refs_reverted:
                 for rel in ("refs/modelledger/versions", "refs/modelledger"):
@@ -385,26 +535,31 @@ class GitSnapshotStore:
                     obj_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            try:
-                obj_path.parent.rmdir()
-            except OSError:
-                pass
+            # Only loose-object fanout directories are created on demand.
+            if obj_path.parent.name != "pack":
+                try:
+                    obj_path.parent.rmdir()
+                except OSError:
+                    pass
 
     def restore_blob(self, blob_oid: str, target: Path, expected_sha256: str) -> None:
         """Materialize a verified blob from gitstore.git to `target` atomically."""
         _validate_oid(blob_oid, "blob")
-        data = self._run(["cat-file", "blob", blob_oid]).stdout
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != expected_sha256:
-            raise StorageBackendError(f"Git 快照对象 SHA-256 不符：{blob_oid}")
+        size = self._run(["cat-file", "-s", blob_oid]).stdout.strip()
+        if not size.isdigit():
+            raise StorageBackendError(f"无法读取 Git 快照对象大小：{blob_oid}")
+        timeout = _blob_timeout_seconds(int(size))
         target.parent.mkdir(parents=True, exist_ok=True)
         pending = target.with_name(f".restore-{uuid4().hex}.tmp")
         created_pending = False
         try:
-            with pending.open("xb") as stream:
+            with pending.open("x+b") as stream:
                 created_pending = True
-                stream.write(data)
-                stream.flush()
+                self._run([*_BLOB_GIT_OPTIONS, "cat-file", "blob", blob_oid], stdout=stream, timeout=timeout)
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest != expected_sha256:
+                    raise StorageBackendError(f"Git 快照对象 SHA-256 不符：{blob_oid}")
                 os.fsync(stream.fileno())
             os.replace(pending, target)
             created_pending = False

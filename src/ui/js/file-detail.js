@@ -13,6 +13,7 @@ import { updateVisibleViews } from "./workspace.js";
   function hideAllDetailCases() {
     [
       dom.detailLoadingCard,
+      dom.detailUnavailableModel,
       dom.detailTrackedModel,
       dom.detailUntrackedModel,
       dom.detailArchivedModel,

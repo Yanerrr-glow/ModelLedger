@@ -321,6 +321,7 @@ import { renderTopbarNavigation } from "./workspace.js";
 
     if (entry.kind === "model") {
       const mi = entry.model_info || {};
+      if (mi.status_error) return "";
       if (mi.tracked) {
         return `
           <span class="ver-badge ver-badge-sm">${escapeHtml(mi.head || "v1")}</span>
@@ -413,17 +414,23 @@ import { renderTopbarNavigation } from "./workspace.js";
 
     const mi = entry.model_info || {};
     const pills = [];
+    if (mi.status_error) {
+      return `<span class="mini-pill warn" title="${escapeHtml(mi.status_error)}">模型状态无法读取</span>`;
+    }
     if (mi.in_milestone) {
       pills.push('<span class="mini-pill neutral">只读归档</span>');
       return pills.join("");
     }
     if (mi.tracked) {
+      if (mi.recovery_warning) {
+        pills.push(`<span class="mini-pill warn" title="${escapeHtml(mi.recovery_warning)}">提交恢复待核对</span>`);
+      }
       if (mi.pending_restore_count > 0) {
         pills.push('<span class="mini-pill warn">待确认恢复</span>');
       }
       if (mi.dirty) {
         pills.push('<span class="mini-pill warn">有未提交修改</span>');
-      } else {
+      } else if (!mi.recovery_warning) {
         pills.push('<span class="mini-pill ok">已同步</span>');
       }
       const cks = Array.isArray(mi.checkouts) ? mi.checkouts : [];
@@ -473,6 +480,8 @@ import { renderTopbarNavigation } from "./workspace.js";
     } else {
       dom.dirMilestoneBanner.classList.add("hidden");
     }
+
+    renderDirectoryModelWarnings(tree);
 
     // 同目录改名检测横幅
     renderDirectoryRenameBanner(tree);
@@ -526,6 +535,27 @@ import { renderTopbarNavigation } from "./workspace.js";
     } else {
       dom.dirReadmeCard.classList.add("hidden");
     }
+  }
+
+  function renderDirectoryModelWarnings(tree) {
+    const banner = document.getElementById("dirModelWarnings");
+    const warnings = tree.zone === "root" ? tree.workspace?.model_warnings || [] : [];
+    banner.classList.toggle("hidden", warnings.length === 0);
+    banner.replaceChildren();
+    if (!warnings.length) return;
+    const list = document.createElement("ul");
+    list.className = "model-warning-list";
+    for (const warning of warnings) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "text-btn";
+      button.textContent = warning.rel_path;
+      button.addEventListener("click", () => openFileDetail(warning.rel_path, "model"));
+      item.append(button, ` · ${warning.status_error ? "模型状态无法读取" : "提交恢复待核对"}`);
+      list.append(item);
+    }
+    banner.append(list);
   }
 
   function renderDirectoryRenameBanner(tree) {

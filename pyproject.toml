@@ -17,6 +17,8 @@ modelledger = "modelledger.modelledger_ui:main"
 modelledger-agent = "modelledger.modelledger_agent:main"
 modelledger-repo = "modelledger.modelledger_cli:main"
 modelledger-rhino = "modelledger.modelledger_rhino:main"
+modelledger-rhino-mcp = "modelledger.rhino_mcp:main"
+modelledger-rhino-router = "modelledger.rhino_router:main"
 
 [project.gui-scripts]
 modelledger-desktop = "modelledger.modelledger_desktop:main"

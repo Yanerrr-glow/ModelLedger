@@ -17,9 +17,10 @@ LAYER_STRUCTURE_ID = "layer_structure"
 
 
 class RhinoAdapter:
-    def __init__(self, port=10500):
+    def __init__(self, port=10500, *, defer_dense_index=False):
         folder = Path(__file__).parent
         self.port = port
+        self.defer_dense_index = defer_dense_index
         file3dm = (folder / "rhino_file3dm.py").read_text(encoding="utf-8")
         ledger_host = (folder / "rhino_ledger_host.py").read_text(encoding="utf-8")
         self.source = file3dm + "\n" + ledger_host
@@ -41,10 +42,42 @@ class RhinoAdapter:
         return run(self.port, self.workbench_source, request, timeout=timeout)
 
     def capture_version_cache(self, snapshot_path, preview_png_path):
-        return self.workbench("cache", snapshot=snapshot_path, png=preview_png_path)
+        options = {"mesh_vertex_limit": 100000} if self.defer_dense_index else {}
+        return self.workbench("cache", snapshot=snapshot_path, png=preview_png_path, **options)
 
     def version_cache(self, root, snapshot, record):
         return publish_version_cache(root, snapshot, record, self.capture_version_cache)
+
+    def prepare_promotion(self, snapshot, cache, checkpoint):
+        if type(self).prepare_version is not RhinoAdapter.prepare_version:
+            return self.prepare_version(snapshot, cache)
+        return self.prepare_version(snapshot, cache, checkpoint=checkpoint)
+
+    def prepare_version(self, snapshot, cache, *, checkpoint=None):
+        """Only combine the built-in checks. Custom hooks retain their own semantics."""
+        if (cache != self.version_cache or getattr(cache, "__func__", None) is not RhinoAdapter.version_cache
+                or type(self).containers is not RhinoAdapter.containers):
+            return None
+        # The ledger owns a unique staging directory for this candidate.
+        png = snapshot.parent / "capture.png"
+        captured = self.capture_version_cache(snapshot, png)
+        summary = captured["summary"]
+        layers = summary["layers"]
+        if not isinstance(layers, list) or len(layers) != summary["layer_count"]:
+            raise ValueError("Rhino 返回的图层清单不完整")
+        rows = [Container(row["id"], row["name"], row["full_path"]) for row in layers]
+
+        def reuse(path, destination):
+            if path != snapshot or png.is_symlink():
+                raise ValueError("预览暂存路径无效")
+            if png.is_file():
+                png.rename(destination)
+            return captured
+
+        def publish(root, candidate, record):
+            return publish_version_cache(root, candidate, record, reuse, checkpoint=checkpoint)
+
+        return rows, publish
 
     def open_in_rhino(self, path):
         return open_in_rhino(self.port, path)

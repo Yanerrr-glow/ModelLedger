@@ -450,10 +450,79 @@ body {
   gap: 9px;
 }
 
-.popover-hint {
-  padding-top: 8px;
+#rhinoPopover {
+  width: min(354px, calc(100vw - 32px));
+}
+
+.auto-record-setting {
+  padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
-  line-height: 1.5;
+}
+
+.auto-record-setting label {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.auto-record-setting .field-hint {
+  margin: 5px 0 0;
+  line-height: 1.55;
+}
+
+#autoRecordSwitch {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+#autoRecordSwitch:disabled {
+  opacity: .7;
+  cursor: default;
+}
+
+#autoRecordSwitch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.switch-track {
+  width: 34px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+  transition: background var(--ease);
+}
+
+.switch-track::after {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 3px;
+  background: white;
+  border-radius: 50%;
+  transition: transform var(--ease);
+}
+
+#autoRecordSwitch[aria-checked="true"] {
+  color: var(--accent);
+}
+
+#autoRecordSwitch[aria-checked="true"] .switch-track {
+  background: var(--accent);
+}
+
+#autoRecordSwitch[aria-checked="true"] .switch-track::after {
+  transform: translateX(14px);
 }
 
 .popover-footer {

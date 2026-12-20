@@ -120,18 +120,23 @@ class WorkspaceArchivesMixin:
             dirty = [model for model in models.values() if model["dirty"] and ZONES["models"] in zones]
             auto_recorded = []
             if auto_record_dirty and dirty:
-                if not probe_rhino(self.rhino_port)["online"]:
+                health = probe_rhino(self.rhino_port)
+                if not health["online"]:
                     names = [Path(row["rel_path"]).name for row in dirty]
                     raise WorkspaceError(503, "Rhino 未连接，无法自动存档 " + "、".join(names),
                                          dirty_models=[row["rel_path"] for row in dirty])
                 if any(model["state"]["checkouts"] for model in dirty):
                     raise LedgerBlocked("未存档模型有活跃签出，请先完成或撤销签出")
+                for model in dirty:
+                    self._guard_unsaved(self._file(model["rel_path"], "model"), health)
                 adapter = RhinoAdapter(self.rhino_port)
                 for model in dirty:
                     relative = model["rel_path"]
                     ledger = self._ledger(model["model_id"], adapter, cache=True)
+                    self._finish_pending_edit(ledger)
                     result = ledger.record(self._file(relative, "model"), owner, uuid4().hex,
                                            f"阶段封存「{name}」前自动存档")
+                    self._after_commit(project, ledger)
                     auto_recorded.append({"model_id": model["model_id"], "rel_path": relative, **result["version"]})
                 models = self._model_states(project)
             if auto_record_dirty and ZONES["scripts"] in zones:

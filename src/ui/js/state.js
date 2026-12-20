@@ -82,6 +82,9 @@
     // 受管模型详情子状态
     modelSubtab: "history", // "history" | "compare" | "checkouts"
     selectedVersionId: "",
+    versionLayers: new Map(),
+    versionRenderSeq: 0,
+    layerIndexBusy: false,
     modelCheckoutCustomMode: false,
 
     // 受管脚本详情子状态
@@ -107,17 +110,19 @@
 
     compare: {
       modelPath: "",
+      modelId: "",
+      workspace: "",
       oldVersion: "",
       newVersion: "",
-      sourceUnits: "Millimeters",
       targetUnits: "Millimeters",
-      layers: [],
+      result: null,
       selectedLayerId: "",
       diff: null,
       preview: null,
       filterChangedOnly: false,
-      cache: new Map(), // `${modelPath}::${old}::${new}::${layerId}` -> { diff, preview }
       loadedPairKey: "",
+      compareSeq: 0,
+      restoreSeq: 0,
     },
 
     // 阶段归档 & 全项目签出
@@ -157,6 +162,8 @@
     checkoutCountBadge: $("checkoutCountBadge"),
     topPackageMilestoneBtn: $("topPackageMilestoneBtn"),
     rhinoStatusBtn: $("rhinoStatusBtn"),
+    autoRecordSwitch: $("autoRecordSwitch"),
+    autoRecordState: $("autoRecordState"),
     rhinoStatusLabel: $("rhinoStatusLabel"),
     rhinoPopover: $("rhinoPopover"),
     rhinoPopoverBadge: $("rhinoPopoverBadge"),
@@ -222,6 +229,7 @@
     detailBreadcrumbs: $("detailBreadcrumbs"),
     refreshDetailBtn: $("refreshDetailBtn"),
     detailLoadingCard: $("detailLoadingCard"),
+    detailUnavailableModel: $("detailUnavailableModel"),
 
     // Case A：已追踪模型
     detailTrackedModel: $("detailTrackedModel"),
@@ -249,18 +257,21 @@
     tmStatsGrid: $("tmStatsGrid"),
     tmTechContent: $("tmTechContent"),
     tmCachedLayersList: $("tmCachedLayersList"),
+    tmParentChangesTitle: $("tmParentChangesTitle"),
+    tmParentChanges: $("tmParentChanges"),
+    tmDeferredIndex: $("tmDeferredIndex"),
+    tmBuildLayerIndexBtn: $("tmBuildLayerIndexBtn"),
+    tmBuildMissingIndexesBtn: $("tmBuildMissingIndexesBtn"),
 
-    tmCompareOfflineGate: $("tmCompareOfflineGate"),
-    tmGateHistoryBtn: $("tmGateHistoryBtn"),
-    tmGateRetryBtn: $("tmGateRetryBtn"),
-    tmCompareActiveArea: $("tmCompareActiveArea"),
+    compareWorkingOfflineHint: $("compareWorkingOfflineHint"),
+    compareRestoreOfflineHint: $("compareRestoreOfflineHint"),
     compareOldSelect: $("compareOldSelect"),
     compareNewSelect: $("compareNewSelect"),
     compareUnitsBadge: $("compareUnitsBadge"),
     runCompareLayersBtn: $("runCompareLayersBtn"),
     compareLayerCount: $("compareLayerCount"),
     compareLayersList: $("compareLayersList"),
-    diffEmptyState: $("diffEmptyState"),
+    restoreDetailsPanel: $("restoreDetailsPanel"),
     diffLoadingState: $("diffLoadingState"),
     diffContentArea: $("diffContentArea"),
     diffLayerTitle: $("diffLayerTitle"),

@@ -1,4 +1,4 @@
-"""Run the thirteen §5.1 ledger contract checks with a native or mapping adapter.
+"""Run the §5.1 and version-tree ledger contract checks with a native or mapping adapter.
 
 Run directly for the standard-library mapping fixture. To test another host,
 call run_contract_suite(adapter, make_scenario). The factory receives a fresh
@@ -64,9 +64,10 @@ def rejected(call, *terms, error=LedgerError):
     raise AssertionError(f"操作应被拒绝，预期 {error} {terms!r}")
 
 
-def repository_files(root):
+def repository_files(root, *, exclude_staging=False):
     return {path.relative_to(root).as_posix(): sha256(path) if path.is_file() else None
-            for path in root.rglob("*")}
+            for path in root.rglob("*")
+            if not (exclude_staging and path.relative_to(root).parts[0].startswith("stage-"))}
 
 
 def preserves(ledger, call, *terms, error=LedgerError):
@@ -361,8 +362,8 @@ def concurrent_recheck(start_case):
         real_apply(*args)
         other_process = Ledger(ledger.root, real_adapter)
         race["v2"] = check_commit(other_process, bob, commit(other_process, bob, "winner"), "v1", "v2", "winner")
-        race["files"] = {name: digest for name, digest in repository_files(ledger.root).items()
-                         if not name.startswith("stage-")}
+        # Exclude the active staging tree before opening its exclusive Windows lease.
+        race["files"] = repository_files(ledger.root, exclude_staging=True)
 
     real_adapter = ledger.adapter._mock_wraps
     ledger.adapter.apply.side_effect = advance_head
@@ -569,6 +570,45 @@ def mixed_collaboration(start_case):
     require(submit()["version"]["version_id"] == "v3", "释放悲观锁后乐观提交未恢复")
 
 
+def tree_history(start_case):
+    from datetime import datetime, timedelta, timezone
+    ledger, scenario, initial = start_case("tree")
+    path = scenario.source
+    scenario.edit_target(path)
+    point = ledger.checkpoint(path, "Alice", "pre", "before")["version"]
+    require(point["version_id"] == "v1.1" and "git_commit" not in point, point)
+    ledger.edit_node("v1.1", "Alice", dict(message="renamed", pinned=True))
+    require(ledger.checkpoint(path, "Alice", "pre", "before")["replayed"], "编辑后未重放")
+    published = ledger.record(path, "Alice", "submit", "A")["version"]
+    require(published["version_id"] == "v2" and published["parent_id"] == "v1.1", published)
+    ledger.edit_node("v2", "Alice", dict(message="A1"))
+    require(ledger.record(path, "Alice", "submit", "A")["replayed"], "原说明重放失败")
+    rejected(lambda: ledger.edit_node("v1.1", "Alice", dict(parent_id="v2")), "环")
+    with ledger._locked():
+        state = ledger._read()
+        state["head"] = "v1"
+        state["tombstones"] = ["v3"]
+        ledger._save(state)
+    scenario.edit_alternative(path)
+    with patch.object(ledger, "_save", side_effect=OSError("disk full")):
+        rejected(lambda: ledger.record(path, "Alice", "branch", "B"), "disk full", error=OSError)
+    branch = ledger.record(path, "Alice", "branch", "B")["version"]
+    require(branch["parent_id"] == "v1" and branch["version_id"] == "v4", branch)
+    if "git_commit" in branch:
+        git = ledger._git_store()
+        require(git._run(["rev-parse", "main^"]).stdout.decode().strip() == initial["git_commit"], "分支 Git 父提交错误")
+        require(git._run(["rev-parse", "refs/modelledger/versions/v2"]).stdout.decode().strip()
+                == published["git_commit"], "旧分支丢失")
+        require(b"v1.1" not in git._run(["show-ref"]).stdout, "检查点写入 Git")
+    later = datetime.now(timezone.utc) + timedelta(days=8)
+    require(not ledger.clean_checkpoints([], now=later), "误删钉住节点")
+    ledger.edit_node("v1.1", "Alice", dict(pinned=False))
+    require(not ledger.clean_checkpoints(["v1.1"], now=later), "误删引用节点")
+    require(not ledger.clean_checkpoints([]), "提前清理")
+    require(ledger.clean_checkpoints([], now=later) == ["v1.1"], "未清理到期检查点")
+    require(not snapshot(point).exists() and snapshot(published).exists(), "快照清理范围错误")
+
+
 CHECKS = (
     ("初始化与快照锁定", initialization),
     ("排他签出、歧义拒绝与改名", exclusivity),
@@ -583,6 +623,7 @@ CHECKS = (
     ("协作模型声明与悲观拒绝乐观提交", collaboration_models),
     ("合并后检查环节（check）兜底阻断与放行", post_merge_check),
     ("混合协作保护", mixed_collaboration),
+    ("版本树分叉、检查点生命周期与发布回滚", tree_history),
 )
 
 

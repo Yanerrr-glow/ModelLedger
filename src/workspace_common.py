@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 from threading import Lock
-from time import sleep
+from time import monotonic, sleep
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -133,7 +133,7 @@ def write_json(path, data):
 
 
 @contextmanager
-def file_lock(path):
+def file_lock(path, *, timeout=None):
     """Hold a stable lock file across process exits and multiple server threads."""
     with _LOCKS_GUARD:
         key = path_key(path)
@@ -141,27 +141,38 @@ def file_lock(path):
         if lock is None:
             lock = Lock()
             _LOCKS[key] = lock
-    with lock, path.open("a+b") as stream:
-        if os.name == "nt":
-            while True:
-                try:
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError as exc:
-                    if exc.errno != errno.EACCES:
-                        raise
-                    sleep(0.05)
-        else:
-            fcntl.flock(stream, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == "nt":
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    deadline = monotonic() + timeout if timeout is not None else None
+    if not (lock.acquire() if timeout is None else lock.acquire(timeout=timeout)):
+        raise WorkspaceError(409, f"等待文件锁超时：{path.name}")
+    try:
+        with path.open("a+b") as stream:
+            if os.name != "nt" and deadline is None:
+                fcntl.flock(stream, fcntl.LOCK_EX)
             else:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+                while True:
+                    try:
+                        if os.name == "nt":
+                            stream.seek(0)
+                            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in {errno.EACCES, errno.EAGAIN}:
+                            raise
+                        if deadline is not None and monotonic() >= deadline:
+                            raise WorkspaceError(409, f"等待文件锁超时：{path.name}") from exc
+                        sleep(0.05)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(stream, fcntl.LOCK_UN)
+    finally:
+        lock.release()
 
 
 def hide_directory(path):

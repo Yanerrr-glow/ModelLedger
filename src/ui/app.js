@@ -35,12 +35,12 @@ import { loadHealth, openWorkspace, updateVisibleViews } from "./js/workspace.js
       }
     };
     sendPing();
-    setInterval(sendPing, 15000);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") sendPing();
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) sendPing();
     });
-    window.addEventListener("pagehide", sendBye);
-    window.addEventListener("beforeunload", sendBye);
+    window.addEventListener("pagehide", (event) => {
+      if (!event.persisted) sendBye();
+    });
   }
 
   // ==================== 启动初始化 ====================

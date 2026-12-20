@@ -3,6 +3,7 @@ import {
   setButtonBusy,
 } from "./api.js";
 import { loadMilestonesView } from "./archive.js";
+import { bindIssueEvents, loadIssues } from "./issues.js";
 import { openFileDetail, updateTextViewerBody } from "./file-detail.js";
 import {
   closeAllModals, closeModal, openLightbox, openMilestoneModal, openMkdirModal, openRecordModal,
@@ -10,13 +11,13 @@ import {
   syncExpandCheckoutControls, updateMilestoneDirtyNotice,
 } from "./modals.js";
 import {
-  loadAllCheckoutsView, renderCheckoutInputMode, selectedCheckoutLayers,
+  loadAllCheckoutsView, renderCheckoutInputMode, renderModelCheckoutsPane, selectedCheckoutLayers,
 } from "./model-checkout.js";
 import {
-  pairKey, renderDiffAndPreview, runCompareLayers, stageRestoreCurrentLayer,
+  pairKey, renderDiffAndPreview, resetModelCompare, runCompareLayers, stageRestoreCurrentLayer,
 } from "./model-compare.js";
 import {
-  getSelectedTrackedVersion, renderModelDetail, renderModelSubtabVisibility,
+  buildLayerIndexes, getSelectedTrackedVersion, renderModelDetail, renderModelSubtabVisibility,
   renderPendingRestoresBanner, renderTrackedModelDetail,
 } from "./model-detail.js";
 import {
@@ -41,6 +42,7 @@ import {
 
   // ==================== 事件绑定 ====================
   function bindEvents() {
+    bindIssueEvents();
     // 顶部栏导航
     const openLauncher = () => {
       state.view = "welcome";
@@ -53,9 +55,10 @@ import {
     dom.projectTitleBtn.addEventListener("click", () => {
       if (!state.workspace) return;
       state.view = "workspace";
-      state.activeTab = "files";
+      state.activeTab = state.workspace.issues_only ? "issues" : "files";
       updateVisibleViews();
-      loadDirectory("");
+      if (state.workspace.issues_only) loadIssues();
+      else loadDirectory("");
     });
     dom.switchProjectBtn.addEventListener("click", () => {
       if (state.view === "welcome" && state.workspace) {
@@ -86,6 +89,8 @@ import {
           loadMilestonesView();
         } else if (nextTab === "checkouts") {
           loadAllCheckoutsView();
+        } else if (nextTab === "issues") {
+          loadIssues();
         }
       });
     });
@@ -97,14 +102,43 @@ import {
     dom.refreshAllCheckoutsBtn.addEventListener("click", () => loadAllCheckoutsView());
 
     // Rhino 状态浮层
+    async function syncAutoRecord(enabled) {
+      const button = dom.autoRecordSwitch;
+      if (button.getAttribute("aria-busy") === "true") return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      dom.autoRecordState.textContent = enabled === undefined ? "读取中" : "保存中";
+      try {
+        const options = enabled === undefined ? {} : { method: "POST", body: { enabled } };
+        const saved = await apiRequest("/api/config/rhino-auto-record", options);
+        button.setAttribute("aria-checked", String(saved.enabled));
+        dom.autoRecordState.textContent = saved.enabled ? "已开启" : "已关闭";
+        button.disabled = false;
+        if (enabled !== undefined) {
+          showToast(saved.enabled ? "ModelLedger 将从下次编辑起接管 Agent 编辑" : "已停止接管 Agent 编辑，已有恢复点保留", "ok");
+        }
+      } catch (err) {
+        dom.autoRecordState.textContent = "请重新打开面板";
+        showToast(err.message, "error");
+      } finally {
+        button.removeAttribute("aria-busy");
+      }
+    }
+
+    dom.autoRecordSwitch.addEventListener("click", () => {
+      syncAutoRecord(dom.autoRecordSwitch.getAttribute("aria-checked") !== "true");
+    });
     dom.rhinoStatusBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       const willOpen = dom.rhinoPopover.classList.contains("hidden");
       dom.rhinoPopover.classList.toggle("hidden", !willOpen);
       dom.rhinoStatusBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (willOpen) syncAutoRecord();
     });
 
     document.addEventListener("click", (e) => {
+      const settings = document.getElementById("tmHistorySettings");
+      if (settings.open && !settings.contains(e.target)) settings.open = false;
       if (!dom.rhinoPopover.classList.contains("hidden")) {
         if (!dom.rhinoPopover.contains(e.target) && !dom.rhinoStatusBtn.contains(e.target)) {
           dom.rhinoPopover.classList.add("hidden");
@@ -121,13 +155,13 @@ import {
           : "Rhino 8 仍处于离线状态",
         state.health.rhino_online ? "ok" : "info"
       );
-      if (state.health.rhino_online && state.filesLevel === "detail" && state.modelSubtab === "compare") {
-        runCompareLayers({ autoSelectFirst: true, silent: true });
+      if (state.health.rhino_online && state.filesLevel === "detail" && state.modelSubtab === "compare"
+          && dom.compareNewSelect.value === "working") {
+        runCompareLayers({ silent: true });
       }
     };
     dom.refreshHealthBtn.addEventListener("click", retryHealth);
     dom.filesBannerRetryBtn.addEventListener("click", retryHealth);
-    dom.tmGateRetryBtn.addEventListener("click", retryHealth);
 
     // 欢迎页表单
     dom.refreshRecentBtn.addEventListener("click", () => loadHealth());
@@ -189,19 +223,18 @@ import {
         if (!next) return;
         state.modelSubtab = next;
         renderModelSubtabVisibility();
-        if (next === "compare" && state.health.rhino_online) {
+        if (next === "checkouts" && state.detailData?.tracked) renderModelCheckoutsPane(state.detailData);
+        if (next === "compare") {
           const curKey = pairKey(state.detailPath, dom.compareOldSelect.value, dom.compareNewSelect.value);
           if (state.compare.loadedPairKey !== curKey) {
-            runCompareLayers({ autoSelectFirst: true, silent: true });
+            runCompareLayers({ silent: true });
           }
         }
       });
     });
 
-    dom.tmGateHistoryBtn.addEventListener("click", () => {
-      state.modelSubtab = "history";
-      renderModelSubtabVisibility();
-    });
+    dom.tmBuildLayerIndexBtn.addEventListener("click", () => buildLayerIndexes(false));
+    dom.tmBuildMissingIndexesBtn.addEventListener("click", () => buildLayerIndexes(true));
 
     dom.tmLargePreviewStage.addEventListener("click", () => {
       const v = getSelectedTrackedVersion(state.detailData);
@@ -218,22 +251,16 @@ import {
       const v = getSelectedTrackedVersion(state.detailData);
       if (!v) return;
       dom.compareOldSelect.value = v.version_id;
-      state.compare.oldVersion = v.version_id;
+      dom.compareNewSelect.value = "working";
       state.modelSubtab = "compare";
       renderModelSubtabVisibility();
-      if (state.health.rhino_online) {
-        runCompareLayers({ autoSelectFirst: true });
-      }
+      runCompareLayers();
     });
 
     // 图层对比
-    dom.runCompareLayersBtn.addEventListener("click", () => runCompareLayers({ autoSelectFirst: true }));
-    dom.compareOldSelect.addEventListener("change", () => {
-      if (state.health.rhino_online) runCompareLayers({ autoSelectFirst: true });
-    });
-    dom.compareNewSelect.addEventListener("change", () => {
-      if (state.health.rhino_online) runCompareLayers({ autoSelectFirst: true });
-    });
+    dom.runCompareLayersBtn.addEventListener("click", () => runCompareLayers());
+    dom.compareOldSelect.addEventListener("change", () => runCompareLayers());
+    dom.compareNewSelect.addEventListener("change", () => runCompareLayers());
     dom.filterAllBtn.addEventListener("click", () => {
       state.compare.filterChangedOnly = false;
       renderDiffAndPreview();
@@ -669,8 +696,7 @@ import {
             await refreshCurrentDetail();
           }
         } else {
-          state.compare.cache.clear();
-          state.compare.loadedPairKey = "";
+          resetModelCompare();
           closeModal("recordModal");
           if (res.detail) {
             state.detailData = res.detail;
@@ -727,8 +753,7 @@ import {
             await refreshCurrentDetail();
           }
         } else {
-          state.compare.cache.clear();
-          state.compare.loadedPairKey = "";
+          resetModelCompare();
           closeModal("applyRestoreModal");
           if (res.detail) {
             state.detailData = res.detail;
@@ -851,8 +876,7 @@ import {
             request_id: state.modalContext.checkinRequestId,
           },
         });
-        state.compare.cache.clear();
-        state.compare.loadedPairKey = "";
+        resetModelCompare();
         closeModal("checkinModal");
         showToast(`「${target.modelName}」的工作副本已签入`, "ok");
         if (state.activeTab === "checkouts") {
@@ -979,6 +1003,7 @@ import {
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeAllModals();
+        document.getElementById("tmHistorySettings").open = false;
         dom.rhinoPopover.classList.add("hidden");
         dom.rhinoStatusBtn.setAttribute("aria-expanded", "false");
       }

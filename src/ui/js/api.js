@@ -40,6 +40,40 @@ import { loadHealth } from "./workspace.js";
     return payload;
   }
 
+  function modelVersionQuery(detail, values, ws = state.wsRoot) {
+    return new URLSearchParams({ ws, model_id: detail.model_id, ...values });
+  }
+
+  function versionLayersKey(detail, version, ws) {
+    return JSON.stringify([ws, detail.model_id, version.version_id, version.sha256]);
+  }
+
+  function cachedVersionLayers(detail, version, ws = state.wsRoot) {
+    return state.versionLayers.get(versionLayersKey(detail, version, ws))?.layers;
+  }
+
+  function loadVersionLayers(detail, version, ws = state.wsRoot) {
+    const key = versionLayersKey(detail, version, ws);
+    const cached = state.versionLayers.get(key);
+    if (cached) return cached.promise;
+    const entry = {};
+    const query = modelVersionQuery(detail, { version: version.version_id }, ws);
+    entry.promise = apiRequest(`/api/ws/model/version-layers?${query}`).then((result) => {
+      if (result.sha256 !== version.sha256) throw new Error("版本已变化，请刷新模型详情");
+      entry.layers = result.layers;
+      return entry.layers;
+    }).catch((error) => {
+      if (state.versionLayers.get(key) === entry) state.versionLayers.delete(key);
+      throw error;
+    });
+    state.versionLayers.set(key, entry);
+    return entry.promise;
+  }
+
+  function invalidateVersionLayers(detail, version, ws = state.wsRoot) {
+    state.versionLayers.delete(versionLayersKey(detail, version, ws));
+  }
+
   function setButtonBusy(btn, busy, busyLabel) {
     if (!btn) return;
     if (busy) {
@@ -154,6 +188,6 @@ import { loadHealth } from "./workspace.js";
   }
 
 export {
-  apiRequest, openPathInRhino, openScriptInGh, openTrackedVersionInRhino, pickLocalPath,
-  setButtonBusy,
+  apiRequest, cachedVersionLayers, invalidateVersionLayers, loadVersionLayers, modelVersionQuery,
+  openPathInRhino, openScriptInGh, openTrackedVersionInRhino, pickLocalPath, setButtonBusy,
 };

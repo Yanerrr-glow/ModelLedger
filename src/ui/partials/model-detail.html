@@ -1,3 +1,5 @@
+          <div id="detailUnavailableModel" class="detail-case save-watch-error hidden" role="status"></div>
+
           <!-- === Case A：已纳入追踪的 .3dm 模型详情 === -->
           <div id="detailTrackedModel" class="detail-case hidden">
             <!-- 模型顶部信息条 -->
@@ -10,7 +12,7 @@
                   <div class="model-title-row">
                     <h2 id="tmFileName">—</h2>
                     <span id="tmHeadBadge" class="ver-badge">HEAD v1</span>
-                    <span id="tmDirtyPill" class="mini-pill ok">与最新版一致</span>
+                    <span id="tmDirtyPill" class="mini-pill ok">与当前节点一致</span>
                   </div>
                   <div id="tmMetaSub" class="model-meta-sub tabular-nums">—</div>
                 </div>
@@ -20,12 +22,16 @@
                   <svg class="icon icon-xs"><use href="#icon-external" /></svg>
                   <span>在 Rhino 中打开</span>
                 </button>
+                <span id="tmCheckpointCount" class="count-pill"></span>
                 <button type="button" id="tmRecordBtn" class="btn btn-primary btn-sm">
                   <svg class="icon icon-xs"><use href="#icon-plus" /></svg>
                   <span>提交版本</span>
                 </button>
               </div>
             </section>
+
+            <div id="tmRecoveryWarning" class="save-watch-error hidden" role="status"></div>
+            <div id="tmSaveWatchError" class="save-watch-error hidden" role="status"></div>
 
             <!-- 待确认局部恢复横幅（当 pending_restores.length > 0 时显示） -->
             <section id="pendingRestoreSection" class="pending-restore-stack hidden"></section>
@@ -53,12 +59,22 @@
             <div id="tmPaneHistory" class="model-subpane">
               <div class="history-split">
                 <!-- 左窄栏：版本列表 -->
-                <aside class="card history-sidebar-card">
-                  <div class="card-header compact">
-                    <h3>版本历史</h3>
+                <aside class="card history-sidebar-card tree-sidebar">
+                  <div class="card-header compact tree-header">
+                    <h3>版本树</h3>
                     <span id="tmVersionCountPill" class="count-pill tabular-nums">0 版</span>
+                    <button type="button" id="tmGoHeadBtn" class="text-btn">回到当前</button>
+                    <details id="tmHistorySettings">
+                      <summary class="text-btn">设置</summary>
+                      <div class="tree-settings-panel">
+                        <label><input type="checkbox" /> 手动保存时自动建立检查点</label>
+                        <div class="usage"></div>
+                        <button type="button" class="text-btn retention"></button>
+                        <button type="button" class="text-btn clean">立即清理</button>
+                      </div>
+                    </details>
                   </div>
-                  <div id="tmVersionList" class="version-list"></div>
+                  <div id="tmVersionList" class="version-tree" role="group" aria-label="版本树"></div>
                 </aside>
 
                 <!-- 右主栏：大预览 + 元信息 + 图层清单 -->
@@ -86,10 +102,23 @@
                         </button>
                         <button type="button" id="tmUseAsRestoreSourceBtn" class="btn btn-secondary btn-sm">
                           <svg class="icon icon-xs"><use href="#icon-restore" /></svg>
-                          <span>从此版本恢复</span>
+                          <span>局部恢复</span>
                         </button>
                       </div>
                     </div>
+                    <div class="preview-action-group" id="tmNodeActions"></div>
+                  </section>
+
+                  <section class="card">
+                    <div class="card-header compact layer-changes-header">
+                      <h3 id="tmParentChangesTitle">相对父版本的图层变化</h3>
+                      <div class="layer-index-actions">
+                        <button type="button" id="tmBuildLayerIndexBtn" class="btn btn-secondary btn-sm">补建图层索引</button>
+                        <button type="button" id="tmBuildMissingIndexesBtn" class="btn btn-secondary btn-sm">补建全部缺失索引</button>
+                      </div>
+                    </div>
+                    <p id="tmDeferredIndex" class="hidden">网格顶点较多，已保存完整快照。需要核对几何变化时，请补建图层索引。</p>
+                    <div id="tmParentChanges" class="layer-changes-content"></div>
                   </section>
 
                   <div class="history-bottom-grid">
@@ -114,25 +143,14 @@
                       <div id="tmCachedLayersList" class="cached-layers-list"></div>
                     </section>
                   </div>
+
                 </div>
               </div>
             </div>
 
-            <!-- 子标签 2：图层对比与局部恢复（需 Rhino 在线） -->
+            <!-- 子标签 2：图层对比与局部恢复 -->
             <div id="tmPaneCompare" class="model-subpane hidden">
-              <div id="tmCompareOfflineGate" class="card empty-gate hidden">
-                <div class="empty-gate-icon">
-                  <svg class="icon icon-lg"><use href="#icon-compare" /></svg>
-                </div>
-                <h3>需要连接 Rhino 8 以对比图层差异</h3>
-                <p>开启 Rhino 8 后即可精确读取模型几何、检查共用图块是否跨层波及，并生成局部恢复确认副本。离线时可先查看「预览与版本历史」。</p>
-                <div class="empty-gate-actions">
-                  <button type="button" id="tmGateHistoryBtn" class="btn btn-secondary">返回版本历史</button>
-                  <button type="button" id="tmGateRetryBtn" class="btn btn-primary">重新检测 Rhino</button>
-                </div>
-              </div>
-
-              <div id="tmCompareActiveArea" class="compare-active-area">
+              <div class="compare-active-area">
                 <div class="card compare-toolbar">
                   <div class="compare-selectors">
                     <div class="selector-group">
@@ -143,7 +161,7 @@
                       <svg class="icon icon-sm"><use href="#icon-arrow-right" /></svg>
                     </div>
                     <div class="selector-group">
-                      <label for="compareNewSelect" class="selector-label">恢复到目标</label>
+                      <label for="compareNewSelect" class="selector-label">目标版本或工作文件</label>
                       <select id="compareNewSelect" class="select"></select>
                     </div>
                   </div>
@@ -155,13 +173,14 @@
                     </button>
                   </div>
                 </div>
+                <p id="compareWorkingOfflineHint" class="field-hint text-warn hidden">比较当前工作文件需要连接 Rhino。离线时请选择两个已存版本。</p>
 
                 <div class="compare-split">
                   <section class="card layers-panel">
                     <div class="card-header compact">
                       <div>
                         <h3>模型图层</h3>
-                        <p class="card-subtitle">点选图层查看构件变动与图块安全核验</p>
+                        <p id="compareRestoreOfflineHint" class="card-subtitle text-warn hidden">Rhino 离线，连接后可以局部恢复图层。</p>
                       </div>
                       <span id="compareLayerCount" class="count-pill tabular-nums">0</span>
                     </div>
@@ -173,15 +192,7 @@
                     </div>
                   </section>
 
-                  <section class="card diff-panel">
-                    <div id="diffEmptyState" class="diff-empty-state">
-                      <div class="empty-gate-icon">
-                        <svg class="icon icon-lg"><use href="#icon-layers" /></svg>
-                      </div>
-                      <h3>在左侧选择一个图层</h3>
-                      <p>查看该图层中每件构件的位置/尺寸/属性变动、共用图块波及评估，并生成局部恢复确认副本。</p>
-                    </div>
-
+                  <section id="restoreDetailsPanel" class="card diff-panel hidden">
                     <div id="diffLoadingState" class="diff-empty-state hidden">
                       <div class="spinner"></div>
                       <h3>正在分析图层差异与图块依赖…</h3>

@@ -1,4 +1,4 @@
-import { apiRequest, openPathInRhino } from "./api.js";
+import { apiRequest, cachedVersionLayers, loadVersionLayers, openPathInRhino } from "./api.js";
 import { openFileDetail } from "./file-detail.js";
 import { openCheckinModal, openExpandCheckoutModal, openReleaseModal } from "./modals.js";
 import { renderModelSubtabVisibility } from "./model-detail.js";
@@ -10,12 +10,20 @@ import {
 import { renderTopbarNavigation } from "./workspace.js";
 
   // ==================== 模型子标签 3：该模型的协作签出 ====================
-  function getLatestCachedLayersFromDetail(detail) {
+  function latestVersion(detail) {
     const st = (detail && detail.status) || {};
     const versions = sortedVersionsNewestFirst(st.versions || []);
-    const headVer = versions.find((v) => v.version_id === st.head) || versions[0];
-    const meta = versionMeta(headVer);
-    return Array.isArray(meta.layers) ? meta.layers : [];
+    return versions.find((v) => v.version_id === st.head) || versions[0];
+  }
+
+  function getLatestCachedLayersFromDetail(detail) {
+    const head = latestVersion(detail);
+    return head ? cachedVersionLayers(detail, head) ?? versionMeta(head).layers ?? [] : [];
+  }
+
+  function loadLatestVersionLayers(detail, ws = state.wsRoot) {
+    const head = latestVersion(detail);
+    return head ? loadVersionLayers(detail, head, ws) : Promise.resolve(null);
   }
 
   function getCheckoutScopeItems(checkout) {
@@ -78,6 +86,39 @@ import { renderTopbarNavigation } from "./workspace.js";
     return layer.id || layer.full_path || layer.name || "";
   }
 
+  function getOrderedLayerRows(layers) {
+    const roots = new Map();
+    layers.forEach((layer, idx) => {
+      const path = layer.full_path || layer.name || "未命名图层";
+      const parts = layer.full_path ? path.split("::") : [path];
+      let siblings = roots;
+      let node;
+      for (const part of parts) {
+        if (!siblings.has(part)) {
+          siblings.set(part, { firstIndex: idx, rows: [], children: new Map() });
+        }
+        node = siblings.get(part);
+        siblings = node.children;
+      }
+      node.rows.push({ layer, idx, path, name: parts.at(-1), depth: parts.length - 1 });
+    });
+
+    const ordered = [];
+    function appendRows(siblings) {
+      // Real siblings follow the Rhino table. Missing parents group paths using their first descendant's index.
+      const index = (node) => node.rows[0]?.idx ?? node.firstIndex;
+      for (const node of [...siblings.values()].sort((a, b) => index(a) - index(b))) {
+        ordered.push(...node.rows);
+        const parent = node.rows.at(-1);
+        const firstChild = ordered.length;
+        appendRows(node.children);
+        if (parent && ordered.length > firstChild) parent.childrenEnd = ordered.length;
+      }
+    }
+    appendRows(roots);
+    return ordered;
+  }
+
   function checkoutLockLabel(holder, currentCheckoutId) {
     if (!holder) return "";
     if (currentCheckoutId && holder.checkout_id === currentCheckoutId) return "已持有";
@@ -91,18 +132,21 @@ import { renderTopbarNavigation } from "./workspace.js";
   function renderCheckoutLayerOptions(list, layers, locks, currentCheckoutId = "") {
     const selected = new Set(selectedCheckoutLayers(list));
     const scrollTop = list.scrollTop;
-    list.innerHTML = layers.map((layer) => {
+    list.innerHTML = getOrderedLayerRows(layers).map(({ layer, path, name, depth }) => {
       const value = checkoutLayerValue(layer);
       const lockLabel = checkoutLockLabel(locks.layer(layer), currentCheckoutId);
       return `
-        <label class="checkout-option">
+        <label class="checkout-option" data-layer-depth="${depth}" title="${escapeHtml(path)}">
           <input type="checkbox" value="${escapeHtml(value)}"${lockLabel || !value ? " disabled" : ""}${!lockLabel && selected.has(value) ? " checked" : ""} />
-          <span class="checkout-option-label">${escapeHtml(layer.full_path || layer.name || layer.id || "未命名图层")}</span>
+          <span class="checkout-option-label">${escapeHtml(name)}</span>
           <span class="count-pill tabular-nums">${escapeHtml(layer.object_count ?? "—")} 件</span>
           ${lockLabel ? `<span class="mini-pill ${lockLabel === "已持有" ? "neutral" : "warn"} checkout-lock-badge">${escapeHtml(lockLabel)}</span>` : ""}
         </label>
       `;
     }).join("") || '<p class="field-hint">最新版本暂无缓存图层清单。</p>';
+    list.querySelectorAll("[data-layer-depth]").forEach((el) => {
+      el.style.setProperty("--layer-depth", el.dataset.layerDepth);
+    });
     list.scrollTop = scrollTop;
   }
 
@@ -149,12 +193,24 @@ import { renderTopbarNavigation } from "./workspace.js";
       });
     }
 
-    const cachedLayers = getLatestCachedLayersFromDetail(detail);
+    const head = latestVersion(detail);
+    const cached = head ? cachedVersionLayers(detail, head) : null;
+    const cachedLayers = cached || [];
     const locks = getCheckoutLocks(checkouts);
-    if (!cachedLayers.length) state.modelCheckoutCustomMode = true;
+    if (cached !== undefined && !cachedLayers.length) state.modelCheckoutCustomMode = true;
     renderCheckoutInputMode();
     dom.tmToggleCustomLayerBtn.classList.toggle("hidden", cachedLayers.length === 0);
     renderCheckoutLayerOptions(dom.tmCheckoutLayerList, cachedLayers, locks);
+    if (cached === undefined && state.modelSubtab === "checkouts") {
+      dom.tmCheckoutLayerList.textContent = "正在读取最新版本的图层清单…";
+      loadLatestVersionLayers(detail).then(() => {
+        if (state.detailData === detail && state.modelSubtab === "checkouts") renderModelCheckoutsPane(detail);
+      }).catch(() => {
+        if (state.detailData !== detail || state.modelSubtab !== "checkouts") return;
+        state.modelCheckoutCustomMode = true;
+        renderCheckoutInputMode();
+      });
+    }
     renderCheckoutStructureOption(dom.tmCheckoutStructureInput, dom.tmCheckoutStructureBadge, locks.structure);
 
     if (!dom.tmCheckoutOwnerInput.value.trim()) {
@@ -227,6 +283,7 @@ import { renderTopbarNavigation } from "./workspace.js";
         if (state.detailData?.rel_path === modelPath && state.detailData.tracked) {
           state.modelSubtab = "checkouts";
           renderModelSubtabVisibility();
+          renderModelCheckoutsPane(state.detailData);
         }
       });
     }
@@ -272,7 +329,10 @@ import { renderTopbarNavigation } from "./workspace.js";
         const modelPath = checkout.model_rel_path || checkout.model_path;
         return { modelPath, modelName: checkout.model_name || baseName(modelPath), checkout };
       });
-      if (state.workspace) state.workspace.active_checkout_count = checkouts.length;
+      if (state.workspace) {
+        state.workspace.active_checkout_count = checkouts.length;
+        state.workspace.model_warnings = tree.workspace?.model_warnings || [];
+      }
       renderTopbarNavigation();
       renderAllCheckoutsList();
     } catch (err) {
@@ -286,6 +346,10 @@ import { renderTopbarNavigation } from "./workspace.js";
     const list = state.allCheckouts || [];
     const online = state.health.rhino_online;
     dom.allCheckoutsOfflineBanner.classList.toggle("hidden", online);
+    const unknown = (state.workspace?.model_warnings || []).filter((warning) => warning.status_error);
+    const warning = document.getElementById("allCheckoutsModelWarning");
+    warning.classList.toggle("hidden", !unknown.length);
+    warning.textContent = unknown.length ? `签出情况未知的模型：${unknown.map((row) => row.rel_path).join("、")}` : "";
 
     if (list.length === 0) {
       dom.allCheckoutsList.innerHTML = `
@@ -293,7 +357,7 @@ import { renderTopbarNavigation } from "./workspace.js";
           <div class="empty-gate-icon">
             <svg class="icon icon-lg"><use href="#icon-users" /></svg>
           </div>
-          <h3>当前项目没有进行中的图层签出</h3>
+          <h3>${unknown.length ? "已读取的模型没有进行中的图层签出" : "当前项目没有进行中的图层签出"}</h3>
           <p>打开已追踪的 .3dm 模型，在「协作签出」子标签中选择编辑范围。</p>
         </div>
       `;
@@ -316,7 +380,8 @@ import { renderTopbarNavigation } from "./workspace.js";
 
 export {
   checkoutLayerValue, checkoutLockLabel, checkoutScopeItemLabel, getCheckoutLocks,
-  getCheckoutScopeItems, getLatestCachedLayersFromDetail, loadAllCheckoutsView,
+  getCheckoutScopeItems, getLatestCachedLayersFromDetail, getOrderedLayerRows, loadAllCheckoutsView,
+  loadLatestVersionLayers,
   renderAllCheckoutsList, renderCheckoutInputMode, renderCheckoutLayerOptions, renderCheckoutScope,
   renderCheckoutStructureOption, renderModelCheckoutsPane, selectedCheckoutLayers,
 };

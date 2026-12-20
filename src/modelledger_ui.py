@@ -14,26 +14,33 @@ import shutil
 import stat
 import subprocess
 import sys
-from threading import Lock
+from threading import Event, Lock, Thread
+from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from uuid import uuid4
 import webbrowser
 
 if __package__:
+    from .modelledger_agent import AgentWorkspace
+    from .workspace_issues import WORKFLOW, WorkspaceIssues
     from .ledger_core import Ledger, LedgerBlocked, LedgerConflict, LedgerError, sha256, timestamp
     from .modelledger_paths import SAMPLES_DIR, UI_DIR, state_directory
     from .modelledger_rhino import RestoreBlocked, execute as execute_restore
     from .rhino_adapter import RhinoAdapter
+    from .rhino_recovery import recovery_enabled, set_recovery_enabled
     from .rhino_host import RhinoConnectionError
     from .rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, capture_version_cache,
                                 probe_rhino, read_version_cache)
     from .workspace_store import WorkspaceError, WorkspaceStore, ZONES, file_lock, read_json, write_json
 else:
+    from modelledger_agent import AgentWorkspace
+    from workspace_issues import WORKFLOW, WorkspaceIssues
     from ledger_core import Ledger, LedgerBlocked, LedgerConflict, LedgerError, sha256, timestamp
     from modelledger_paths import SAMPLES_DIR, UI_DIR, state_directory
     from modelledger_rhino import RestoreBlocked, execute as execute_restore
     from rhino_adapter import RhinoAdapter
+    from rhino_recovery import recovery_enabled, set_recovery_enabled
     from rhino_host import RhinoConnectionError
     from rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, capture_version_cache,
                                probe_rhino, read_version_cache)
@@ -127,6 +134,94 @@ def verify_working_file(path):
     return path
 
 
+class SaveWatcher:
+    """Monitor only model work files registered in workspaces opened in this server."""
+    def __init__(self):
+        self.stores = {}
+        self.seen = {}
+        self.errors = {}
+        self.lock = Lock()
+        self.stop = Event()
+        self.worker = None
+
+    def watch(self, store):
+        with self.lock:
+            self.stores[store.root] = store
+            if self.worker is None:
+                self.worker = Thread(target=self.run, daemon=True, name="model-save-watch")
+                self.worker.start()
+
+    def close(self):
+        self.stop.set()
+        if self.worker:
+            self.worker.join(timeout=5)
+
+    def run(self):
+        while not self.stop.wait(0.75):
+            with self.lock:
+                stores = list(self.stores.values())
+            for store in stores:
+                try:
+                    self.scan(store)
+                except Exception:
+                    logging.exception("工作文件监听失败 %s", store.root)
+
+    def scan(self, store):
+        # Sample cheap file metadata first. Never parse a 3dm on this thread.
+        with store._locked(recover=False) as project:
+            if store._internal("project-transaction.json").exists():
+                return
+            for mid, model in project["models"].items():
+                key, stamp = (store.root, mid), None
+                try:
+                    path = store._path(model["rel_path"])
+                    ledger = store._ledger(mid)
+                    stamp = ledger.file_stamp(path)
+                    if not stamp or not stamp[0]:
+                        self.errors.pop(key, None)
+                        continue
+                    if key not in self.seen:
+                        for warning in store._after_commit(project, ledger):
+                            logging.warning("%s", warning)
+                    old, since = self.seen.get(key, (None, None))
+                    if stamp != old:
+                        self.seen[key] = (stamp, monotonic())
+                        continue
+                    if since is None or monotonic() - since < 1.25:
+                        continue
+                    with ledger._locked():
+                        state = ledger._read()
+                    if state["checkouts"]:
+                        continue
+                    if state.get("manual_save", True) and stamp != state.get("watch_baseline"):
+                        head = state["versions"][state["head"]]
+                        digest = sha256(store._file(model["rel_path"], "model"))
+                        if digest != head["sha256"]:
+                            if ledger.file_stamp(path) != stamp:
+                                continue
+                            store._finish_pending_edit(ledger)
+                            ledger.checkpoint(path, "本机设计师", uuid4().hex, "手动保存",
+                                              source="manual-save", expected_head=state["head"],
+                                              expected_digest=digest)
+                    self.seen[key] = (stamp, None)
+                    self.errors.pop(key, None)
+                except (ValueError, KeyError, OSError, RuntimeError) as exc:
+                    # Hashing a large model on every tick is expensive. Retry later,
+                    # sooner when the file was merely changing during the copy.
+                    delay = 3 if isinstance(exc, LedgerConflict) else 30
+                    self.seen[key] = (stamp, monotonic() + delay)
+                    if self.errors.get(key) != str(exc):
+                        logging.exception("无法为 %s 建立检查点", mid)
+                    self.errors[key] = str(exc)
+
+    def annotate(self, root, result):
+        """Show why the last manual save has no checkpoint yet."""
+        detail = result.get("detail", result) if isinstance(result, dict) else None
+        if isinstance(detail, dict) and detail.get("model_id"):
+            detail["save_watch_error"] = self.errors.get((root, detail["model_id"]))
+        return result
+
+
 class Workbench:
     def __init__(self, rhino_port, recent_path, default_repo, default_workspace=None):
         self.rhino_port = rhino_port
@@ -136,6 +231,7 @@ class Workbench:
         self.workspace_recent_path = recent_path.with_name(f"{recent_path.stem}-workspaces.json")
         self.recent_lock = Lock()
         self.picker_lock = Lock()
+        self.watcher = SaveWatcher()
 
     def recent(self):
         try:
@@ -207,6 +303,8 @@ class Workbench:
             LOGGER.exception("无法登记最近的工作空间 %s", path)
 
     def workspace_get(self, route, data):
+        if route.startswith("/api/ws/issues/"):
+            return self.issue_get(route, data)
         store = WorkspaceStore(field(data, "ws"), self.rhino_port)
         if route == "/api/ws/tree":
             return store.list_tree(data.get("path", ""))
@@ -214,6 +312,12 @@ class Workbench:
             return store.list_milestones()
         if route == "/api/ws/model/preview":
             return store.model_preview(field(data, "model_id"), field(data, "version"), data.get("token"))
+        if route == "/api/ws/model/version-layers":
+            return store.model_version_layers(field(data, "model_id"), field(data, "version"))
+        if route == "/api/ws/model/layer-changes":
+            return store.model_layer_changes(field(data, "model_id"), field(data, "old"), field(data, "new"))
+        if route == "/api/ws/model/layer-index-plan":
+            return store.model_layer_index_plan(field(data, "model_id"))
         relative = data.get("path")
         if route == "/api/ws/script/preview":
             return store.script_preview(None if relative is not None else field(data, "script_id"),
@@ -225,16 +329,26 @@ class Workbench:
         if route == "/api/ws/file/text":
             return store.read_text_file(relative)
         if route == "/api/ws/model/detail":
-            return store.model_detail(relative)
+            return self.watcher.annotate(store.root, store.model_detail(relative))
         raise ApiError(404, "找不到这个操作")
 
     def workspace_post(self, route, data):
+        if route.startswith("/api/ws/issues/"):
+            return self.issue_post(route, data)
         if route in ("/api/ws/init", "/api/ws/open"):
             store = WorkspaceStore(field(data, "root"), self.rhino_port)
             if route == "/api/ws/init":
                 summary = store.init_workspace(field(data, "name"), data.get("create_zones", True))
             else:
-                summary = store.open_workspace()
+                try:
+                    summary = store.open_workspace()
+                except WorkspaceError as exc:
+                    if exc.status != 404 or not WorkspaceIssues(store.root).available():
+                        raise
+                    summary = {"root": str(store.root), "name": store.root.name, "issues_only": True,
+                               "tracked_model_count": 0, "milestone_count": 0}
+            if not summary.get("issues_only"):
+                self.watcher.watch(store)
             self.remember_workspace(summary)
             return {"workspace": summary}
         store = WorkspaceStore(field(data, "ws"), self.rhino_port)
@@ -246,8 +360,16 @@ class Workbench:
                                             data.get("auto_record_dirty", True), field(data, "owner", "本机设计师"))
             self.remember_workspace(result["workspace"], opened=False)
             return result
+        if route == "/api/ws/model/history":
+            return self.watcher.annotate(store.root, store.model_history(field(data, "rel_path"), data))
+        if route == "/api/ws/model/checkpoint":
+            return AgentWorkspace(store.root, self.rhino_port).checkpoint(
+                field(data, "model_id"), field(data, "owner"), field(data, "request_id"),
+                field(data, "message"), data.get("session"), data.get("draft"))
         if route == "/api/ws/model/relink":
             return store.relink_model(field(data, "model_id"), data.get("new_path"))
+        if route == "/api/ws/model/layer-index":
+            return store.model_rebuild_layer_index(field(data, "model_id"), field(data, "version"))
         if route == "/api/ws/script/relink":
             return store.relink_script(field(data, "script_id"), data.get("new_path"))
         script_routes = {
@@ -296,7 +418,44 @@ class Workbench:
         result = handler(data.get("path"), **values)
         if action == "track":
             self.remember_workspace(store.workspace_summary(), opened=False)
-        return result
+        return self.watcher.annotate(store.root, result)
+
+    def issue_get(self, route, data):
+        root = field(data, "ws")
+        if route == "/api/ws/issues/projects":
+            return AgentWorkspace(root, self.rhino_port).issue_projects()
+        store = AgentWorkspace(root, self.rhino_port, project=data.get("project"))
+        if route == "/api/ws/issues/list":
+            result = store.issue_list(int(data.get("offset", "0")), 20, data.get("closed") == "1")
+            return {**result, "workflow": WORKFLOW}
+        if route == "/api/ws/issues/show":
+            return store.issue_show(field(data, "id"), 0, 20)
+        if route == "/api/ws/issues/models":
+            model_id = data.get("model_id")
+            offset = int(data.get("offset", "0"))
+            if model_id:
+                return store.model_versions(model_id, offset, 100)["versions"]
+            return store.context(offset, 100)["models"]
+        raise ApiError(404, "找不到这个议题操作")
+
+    def issue_post(self, route, data):
+        store = AgentWorkspace(field(data, "ws"), self.rhino_port, project=data.get("project"))
+        if route == "/api/ws/issues/create":
+            return store.issue_create(field(data, "title"), field(data, "body"), field(data, "author"))
+        if route == "/api/ws/issues/workflow":
+            return store.issue_workflow(field(data, "action"), field(data, "id"), data.get("fields", {}))
+        if route == "/api/ws/issues/import":
+            return store.issue_import_legacy()
+        if route == "/api/ws/issues/reference":
+            return store.issue_reference(field(data, "id"), field(data, "model_id"), field(data, "old"),
+                                         field(data, "new"), field(data, "layer", "", required=False) or None)
+        if route == "/api/ws/issues/review":
+            return store.issue_review(field(data, "id"), field(data, "author"), field(data, "body"),
+                                      field(data, "request_id"), field(data, "reference", "", required=False) or None)
+        if route == "/api/ws/issues/diff":
+            return store.issue_diff(field(data, "id"), field(data, "reference", "", required=False) or None,
+                                    field(data, "layer", "", required=False) or None)
+        raise ApiError(404, "找不到这个议题操作")
 
     def configure(self, data):
         port = data.get("port")
@@ -518,6 +677,9 @@ class Workbench:
             return self.pick(data)
         if route == "/api/config/rhino-port":
             return self.configure(data)
+        if route == "/api/config/rhino-auto-record":
+            set_recovery_enabled(data.get("enabled"))
+            return {"enabled": recovery_enabled()}
         if route == "/api/repos/open":
             return self.open_repo(self.ledger(data))
         if route == "/api/repos/init":
@@ -688,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/health":
                 self.json_response(200, app.health())
                 return
+            if url.path == "/api/config/rhino-auto-record":
+                self.json_response(200, {"ok": True, "enabled": recovery_enabled()})
+                return
             if url.path.startswith("/api/ws/"):
                 data = {key: values[0] for key, values in parse_qs(
                     url.query, keep_blank_values=True, max_num_fields=8).items()}
@@ -776,6 +941,8 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            workbench.watcher.close()
 
 
 if __name__ == "__main__":
