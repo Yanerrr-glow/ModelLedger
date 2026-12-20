@@ -1,8 +1,14 @@
         <!-- 离线柔和提示条 -->
         <div id="filesOfflineBanner" class="banner banner-amber hidden">
           <svg class="icon icon-sm"><use href="#icon-info" /></svg>
-          <div class="banner-text">
-            Rhino 未运行 · 当前为<strong>离线模式</strong>，可正常浏览项目目录、图片/文本、模型历史缩略图，并<strong>完整离线管理 Grasshopper 脚本版本与参数恢复</strong>；开启 Rhino 后即可对 .3dm 模型提交版本与局部恢复。
+          <div id="filesBannerStarting" class="banner-text hidden">
+            Rhino 已打开，但暂时没有响应，可能刚启动或正在处理模型。工作台会自动重试，连上后此提示消失。
+          </div>
+          <div id="filesBannerTimeout" class="banner-text hidden">
+            Rhino 响应超时，已停止自动重试。请确认 Rhino 已就绪，用 MCPStatus 核对端口后点击“重新检测”。
+          </div>
+          <div id="filesBannerOffline" class="banner-text">
+            Rhino 未连接 · 当前为<strong>离线模式</strong>，可正常浏览项目目录、图片/文本、模型历史缩略图，并<strong>完整离线管理 Grasshopper 脚本版本与参数恢复</strong>；开启 Rhino 后即可对 .3dm 模型提交版本与局部恢复。
           </div>
           <button type="button" id="filesBannerRetryBtn" class="btn btn-secondary btn-xs">重新检测</button>
         </div>

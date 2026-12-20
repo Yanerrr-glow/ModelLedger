@@ -147,12 +147,24 @@ import {
       }
     });
 
-    const retryHealth = async () => {
-      await loadHealth();
+    const retryHealth = async (event) => {
+      const button = event.currentTarget;
+      setButtonBusy(button, true, "检测中…");
+      try {
+        await loadHealth();
+        // Rhino 刚启动时首次响应较慢，端口已开就再等几次，不让用户重复点击。
+        for (let i = 0; i < 5 && state.health.rhino_listening; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          await loadHealth({ silent: true });
+        }
+      } finally {
+        setButtonBusy(button, false);
+      }
       showToast(
         state.health.rhino_online
           ? `已检测到 ${shortRhinoVersion(state.health.rhino_version)}`
-          : "Rhino 8 仍处于离线状态",
+          : state.health.rhino_timed_out ? "Rhino 响应超时，请重新检测"
+          : state.health.rhino_listening ? "Rhino 暂时没有响应，会继续自动重试" : "Rhino 8 仍处于离线状态",
         state.health.rhino_online ? "ok" : "info"
       );
       if (state.health.rhino_online && state.filesLevel === "detail" && state.modelSubtab === "compare"

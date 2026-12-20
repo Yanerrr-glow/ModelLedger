@@ -183,6 +183,8 @@ def run_request(request):
             with read_model(request["old"]) as source, read_model(request["new"]) as target:
                 plugin_archives(source)
                 before = document_state(target)
+                # write_restore checks groups by id, because restoring may add back a deleted group.
+                before.pop("组表")
         except ValueError as exc:
             result = file3dm_request({**request, "stage": None})
             result["blockers"].append(str(exc))
@@ -191,7 +193,9 @@ def run_request(request):
         result = file3dm_request(request)
         if request.get("stage") and result["can_execute"]:
             with read_model(request["stage"]) as candidate:
-                if document_state(candidate) != before:
+                after = document_state(candidate)
+                after.pop("组表")
+                if after != before:
                     raise RuntimeError("恢复校验失败，目标模型的文档设置或共享资源表发生变化")
         return result
     if action == "open":

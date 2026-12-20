@@ -312,6 +312,8 @@ class Workbench:
             return store.list_milestones()
         if route == "/api/ws/model/preview":
             return store.model_preview(field(data, "model_id"), field(data, "version"), data.get("token"))
+        if route == "/api/ws/model/revision":
+            return self.watcher.annotate(store.root, store.model_revision(field(data, "model_id")))
         if route == "/api/ws/model/version-layers":
             return store.model_version_layers(field(data, "model_id"), field(data, "version"))
         if route == "/api/ws/model/layer-changes":

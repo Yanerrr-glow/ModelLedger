@@ -72,13 +72,14 @@ class StreamingFingerprintTests(unittest.TestCase):
         def from_json(value):
             return Layer(*json.loads(value))
 
-        rhino = SimpleNamespace(FileIO=SimpleNamespace(SerializationOptions=object),
+        rhino = SimpleNamespace(FileIO=SimpleNamespace(SerializationOptions=SimpleNamespace),
                                 Runtime=SimpleNamespace(CommonObject=SimpleNamespace(FromJSON=from_json)))
         system = SimpleNamespace(Guid=SimpleNamespace(Empty=EMPTY))
         objects = [model_object("1", None, visible=False), model_object("2", None)]
         archive = json.dumps({"data": "0中🦏" * fingerprint._JSON_CHUNK_CHARS}, ensure_ascii=False)
         for obj in objects:
-            obj.Geometry = SimpleNamespace(ToJSON=lambda _: archive, GetType=lambda: SimpleNamespace(Name="Mesh"))
+            obj.Geometry = SimpleNamespace(ToJSON=lambda _: archive, GetBoundingBox=lambda _: None,
+                                           UserData=SimpleNamespace(Count=0), GetType=lambda: SimpleNamespace(Name="Mesh"))
         model = sample([Layer("layer-id", 0, "Example")], objects, [Archive({"members": ["1", "2"]})])
         with patch.dict(sys.modules, Rhino=rhino, System=system):
             for legacy in (False, True):
@@ -92,7 +93,7 @@ class StreamingFingerprintTests(unittest.TestCase):
                     self.assertEqual(diagnostics, previous_diagnostics)
                     self.assertEqual(len(diagnostics), len(objects))
                     if not legacy:
-                        self.assertEqual(current["algorithm"], 1)
+                        self.assertEqual(current["algorithm"], fingerprint.LAYER_INDEX_ALGORITHM)
 
     def test_peak_python_allocation_is_bounded(self):
         geometry = '["synthetic archive", "' + "A" * (16 * 1024 * 1024) + '"]'

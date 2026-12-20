@@ -34,6 +34,7 @@ import { resetIssues, loadIssues } from "./issues.js";
 
     return {
       rhino_online: online,
+      rhino_listening: Boolean(rhinoObj.listening),
       rhino_version: version,
       active_doc: activeDoc,
       doc_modified: modified,
@@ -43,29 +44,55 @@ import { resetIssues, loadIssues } from "./issues.js";
     };
   }
 
+  // Rhino 端口已开但还没响应时自动重试。端口没开则不轮询。
+  let startingTimer = 0;
+  let startingTries = 0;
+  function retryWhileStarting() {
+    clearTimeout(startingTimer);
+    state.health.rhino_timed_out = false;
+    if (state.health.rhino_online || !state.health.rhino_listening) {
+      startingTries = 0;
+    } else if (startingTries < 20) {
+      startingTries += 1;
+      startingTimer = setTimeout(() => loadHealth({ silent: true }), 1500);
+    } else {
+      state.health.rhino_timed_out = true;
+    }
+  }
+
   async function loadHealth({ silent = false } = {}) {
+    if (!silent) {
+      clearTimeout(startingTimer);
+      startingTries = 0;
+    }
     try {
       const data = await apiRequest("/api/health");
       state.health = normalizeHealth(data);
+      retryWhileStarting();
       renderHealthUI();
       renderWelcomeView();
       if (state.workspace) {
         syncOnlineDependentUI();
       }
     } catch (err) {
+      if (state.health.rhino_listening) {
+        retryWhileStarting();
+        renderHealthUI();
+        if (state.workspace) syncOnlineDependentUI();
+      }
       if (!silent) showToast(err.message, "error");
     }
   }
 
   function renderHealthUI() {
-    const { rhino_online, rhino_version, active_doc, doc_modified } = state.health;
+    const { rhino_online, rhino_listening, rhino_timed_out, rhino_version, active_doc, doc_modified } = state.health;
     dom.rhinoStatusBtn.classList.toggle("online", rhino_online);
     dom.rhinoStatusBtn.classList.toggle("offline", !rhino_online);
     dom.rhinoStatusLabel.textContent = rhino_online
       ? `${shortRhinoVersion(rhino_version)} 已连接`
-      : "离线预览模式";
+        : rhino_timed_out ? "Rhino 响应超时" : rhino_listening ? "正在等待 Rhino" : "离线预览模式";
 
-    dom.rhinoPopoverBadge.textContent = rhino_online ? "已连接" : "离线";
+    dom.rhinoPopoverBadge.textContent = rhino_online ? "已连接" : rhino_timed_out ? "响应超时" : rhino_listening ? "等待响应" : "离线";
     dom.rhinoPopoverBadge.className = `mini-pill ${rhino_online ? "ok" : "neutral"}`;
     dom.rhinoPopoverVersion.textContent = rhino_online ? (rhino_version || "Rhino 8") : "未连接";
     dom.rhinoPopoverDoc.textContent = active_doc ? baseName(active_doc) : "无";
@@ -122,6 +149,9 @@ import { resetIssues, loadIssues } from "./issues.js";
   function syncOnlineDependentUI() {
     const online = state.health.rhino_online;
     dom.filesOfflineBanner.classList.toggle("hidden", online);
+    dom.filesBannerStarting.classList.toggle("hidden", !state.health.rhino_listening || state.health.rhino_timed_out);
+    dom.filesBannerTimeout.classList.toggle("hidden", !state.health.rhino_timed_out);
+    dom.filesBannerOffline.classList.toggle("hidden", state.health.rhino_listening);
     dom.allCheckoutsOfflineBanner.classList.toggle("hidden", online);
 
     if (state.filesLevel === "detail" && state.detailKind === "model" && state.detailData) {

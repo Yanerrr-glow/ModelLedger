@@ -136,7 +136,7 @@ def verify(port, output):
     missing = blocked('missing_def', output / 'V2_missing_def.3dm', '目标文件缺失同 ID 块定义', 'Facade_Only_Fin')
     require(named_dependency(missing, 'Facade_Only_Fin')['changes'] == ['missing_in_target'], '缺失定义分类异常')
     blocked('group', output / 'V2_group.3dm', '未验证的组')
-    blocked('material', output / 'V2_material.3dm', 'Facade_Only_Fin', '图层 入口 含未验证的共享资源')
+    blocked('material', output / 'V2_material.3dm', 'Facade_Only_Fin', '图层 入口 的材质在两个版本中不同')
     blocked('user_data', output / 'V2_user_data.3dm', '几何携带用户数据')
 
     reindexed = output / 'V2_reindexed_defs.3dm'

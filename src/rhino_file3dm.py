@@ -1,13 +1,17 @@
 """File3dm side of the ModelLedger experiment. Runs inside Rhino 8."""
 
+import base64
 from collections import Counter
 from contextlib import contextmanager
+import json
 
 import Rhino
 from Rhino.DocObjects import ObjectAttributes, ObjectColorSource, ObjectMaterialSource
 from Rhino.FileIO import File3dm, SerializationOptions
+from Rhino.Runtime import CommonObject
 from Rhino.Geometry import BoundingBox, GeometryBase, InstanceReferenceGeometry
 from System import Guid
+from System.Runtime.Serialization import SerializationException
 
 
 ORDINARY_TYPES = {"Brep", "Extrusion", "Mesh", "NurbsSurface", "Point", "PointCloud",
@@ -15,7 +19,32 @@ ORDINARY_TYPES = {"Brep", "Extrusion", "Mesh", "NurbsSurface", "Point", "PointCl
 SERIALIZATION = SerializationOptions()
 WITHOUT_USER_DATA = SerializationOptions()
 WITHOUT_USER_DATA.WriteUserData = False
+GEOMETRY_ONLY = SerializationOptions()
+GEOMETRY_ONLY.WriteRenderMeshes = GEOMETRY_ONLY.WriteAnalysisMeshes = False
 EMPTY_ID = str(Guid.Empty)
+
+# Archive helpers here and below repeat rhino_layer_fingerprint.py, which is injected separately.
+RESOURCE_TABLES = (("materials", "AllMaterials"), ("linetypes", "AllLinetypes"), ("groups", "AllGroups"))
+
+
+def resource_ids(model):
+    """Table positions shift when an earlier entry is deleted. Ids do not."""
+    return {name: {item.Index: str(item.Id) for item in getattr(model, table)} for name, table in RESOURCE_TABLES}
+
+
+def resource_id(ids, index):
+    return index if index < 0 else ids.get(index, f"missing {index}")
+
+
+def attributes_archive(attrs, ids, options):
+    """Object attributes with shifting table positions replaced by ids. The layer is compared separately."""
+    copy = attrs.Duplicate()
+    links = [resource_id(ids["materials"], copy.MaterialIndex), resource_id(ids["linetypes"], copy.LinetypeIndex),
+             sorted(str(resource_id(ids["groups"], index)) for index in copy.GetGroupList() or ())]
+    copy.LayerIndex = 0
+    copy.MaterialIndex = copy.LinetypeIndex = -1
+    copy.RemoveFromAllGroups()
+    return [archive_json(copy, options), links]
 
 
 @contextmanager
@@ -34,6 +63,10 @@ class Snapshot:
         self.units = str(model.Settings.ModelUnitSystem)
         self.layers = {}
         self.layer_resources = {}
+        self.layer_links = {}
+        self.resources = resource_ids(model)
+        self.resource_items = {name: {str(item.Id): item for item in getattr(model, table)}
+                               for name, table in RESOURCE_TABLES}
         indexes = {}
         for layer in model.AllLayers:
             key = str(layer.Id)
@@ -45,12 +78,13 @@ class Snapshot:
                 "object_count": 0,
             }
             indexes[layer.Index] = key
-            if (layer.IsReference or layer.HasUserData or layer.RenderMaterialIndex >= 0
-                    or layer.LinetypeIndex >= 0):
+            self.layer_links[key] = {"materials": layer.RenderMaterialIndex, "linetypes": layer.LinetypeIndex}
+            if layer.IsReference or layer.HasUserData:
                 self.layer_resources[key] = layer.FullPath
-        self.layer_archives = {str(layer.Id): layer.ToJSON(SERIALIZATION) for layer in model.AllLayers}
+        self.layer_archives = {str(layer.Id): archive_json(layer, SERIALIZATION) for layer in model.AllLayers}
         self.objects = {}
         self.object_layers = {}
+        self.group_layers = {}
         for obj in model.Objects:
             attrs = obj.Attributes
             key = str(attrs.ObjectId)
@@ -61,6 +95,8 @@ class Snapshot:
                 raise ValueError(f"对象 {key} 的图层索引不存在 {attrs.LayerIndex}")
             self.objects[key] = obj
             self.object_layers[key] = layer_id
+            for group in self.group_ids(attrs):
+                self.group_layers.setdefault(group, set()).add(layer_id)
 
         self.definitions = {}
         self.definition_members = set()
@@ -89,6 +125,9 @@ class Snapshot:
             self.layers[layer_id]["object_count"] += 1
             if is_instance(obj.Geometry):
                 self.record_reference(key, str(obj.Geometry.ParentIdefId))
+
+    def group_ids(self, attrs):
+        return [resource_id(self.resources["groups"], index) for index in attrs.GetGroupList() or ()]
 
     def record_reference(self, object_id, root_id):
         pending = [root_id]
@@ -144,10 +183,18 @@ def compare_layers(old, new):
     return result
 
 
-def normalized_attributes(attrs):
-    copy = attrs.Duplicate()
-    copy.LayerIndex = 0
-    return copy
+def resource_equal(first, second):
+    archives = [item.ToJSON(SERIALIZATION) for item in (first, second)]
+    if archives[0] == archives[1]:
+        return True
+    try:
+        copies = [CommonObject.FromJSON(archive) for archive in archives]
+        for copy in copies:
+            copy.Index = 0
+        return copies[0].ToJSON(SERIALIZATION) == copies[1].ToJSON(SERIALIZATION)
+    except SerializationException:
+        # Rhino cannot rebuild some entries. Without proof they count as different.
+        return False
 
 
 def user_strings(item):
@@ -164,12 +211,53 @@ def instance_reference(geometry):
             "xform": list(geometry.Xform.ToDoubleArray(True))}
 
 
+def archive_json(item, options):
+    """Serialize item. Rhino reverses attached user data on every save, so sort those chunks."""
+    text = item.ToJSON(options)
+    if item.UserData.Count < 2:
+        return text
+    value = json.loads(text)
+    data = base64.b64decode(value["data"])
+    # OpenNURBS class chunk: code, 64-bit length, then child chunks. 0x00027FFD is one user data item.
+    start, plain, user_data = 12, [], []
+    end = 12 + int.from_bytes(data[4:12], "little")
+    if data[:4] != b"\xfa\x7f\x02\x00" or end > len(data):
+        return text
+    while start + 12 <= end:
+        stop = start + 12 + int.from_bytes(data[start + 4:start + 12], "little")
+        code = data[start:start + 4]
+        if code == b"\xff\x7f\x02\x80":
+            break
+        if stop > end:
+            return text
+        (user_data if code == b"\xfd\x7f\x02\x00" else plain).append(data[start:stop])
+        start = stop
+    if len(user_data) < 2:
+        return text
+    chunks = [data[:12], *plain, *sorted(user_data), data[start:]]
+    value["data"] = base64.b64encode(b"".join(chunks)).decode("ascii")
+    return json.dumps(value, sort_keys=True)
+
+
+def geometry_archive(geometry, options):
+    # Same rule as rhino_layer_fingerprint.py, which is injected separately.
+    # Breps and revolved surfaces save lazily cached bounding boxes. Saving can write
+    # an empty cache, so fill it before comparing. Options must leave out cached display meshes.
+    geometry.GetBoundingBox(False)
+    if geometry.GetType().Name == "Brep":
+        for surface in geometry.Surfaces:
+            surface.GetBoundingBox(False)
+    return archive_json(geometry, options)
+
+
 def geometry_equal(first, second):
     if first.GetType() != second.GetType():
         return False
     if is_instance(first):
         return instance_reference(first) == instance_reference(second)
-    return GeometryBase.GeometryEquals(first, second)
+    # GeometryEquals also reports cache-only differences. Identical archives are equal.
+    return (GeometryBase.GeometryEquals(first, second)
+            or geometry_archive(first, GEOMETRY_ONLY) == geometry_archive(second, GEOMETRY_ONLY))
 
 
 def compare_object(old, new, key):
@@ -182,11 +270,10 @@ def compare_object(old, new, key):
     if not geometry_equal(before.Geometry, after.Geometry):
         changes.append("geometry")
     elif ((before.Geometry.HasUserData or after.Geometry.HasUserData)
-          and before.Geometry.ToJSON(SERIALIZATION) != after.Geometry.ToJSON(SERIALIZATION)):
+          and geometry_archive(before.Geometry, GEOMETRY_ONLY) != geometry_archive(after.Geometry, GEOMETRY_ONLY)):
         changes.append("geometry_user_data")
-    if normalized_attributes(before.Attributes).ToJSON(SERIALIZATION) != (
-            normalized_attributes(after.Attributes).ToJSON(SERIALIZATION)
-    ) or user_strings(before.Geometry) != user_strings(after.Geometry):
+    if (attributes_archive(before.Attributes, old.resources, SERIALIZATION)
+            != attributes_archive(after.Attributes, new.resources, SERIALIZATION)) or user_strings(before.Geometry) != user_strings(after.Geometry):
         changes.append("attributes")
     if old.object_layers[key] != new.object_layers[key]:
         changes.append("layer")
@@ -338,7 +425,8 @@ def block_dependencies(old, new, selected_layer):
     return rows
 
 
-def write_support(obj, *, definition_member=False):
+def write_support(obj, *, definition_member=False, shared=False):
+    """Return why an object cannot be copied. With shared, resource_blockers checks its table references."""
     geo, attrs = obj.Geometry, obj.Attributes
     if (geo.GetType().Name not in ORDINARY_TYPES and not is_instance(geo)) or not geo.IsValid:
         return "几何类型超出支持范围或几何无效"
@@ -347,21 +435,26 @@ def write_support(obj, *, definition_member=False):
     if geo.HasUserData or geo.GetUserStrings().Count:
         return "几何携带用户数据，尚未验证跨文件写回"
     # Permit names, user strings and normal built-in colors. Refuse attributes whose
-    # references (groups, materials, linetypes, viewport, plugin data) are not remapped.
+    # references (viewport, plugin data) are not remapped.
     if attrs.UserData.Count != int(attrs.UserStringCount > 0):
         return "对象携带用户字符串以外的用户数据"
-    if attrs.GroupCount:
+    if attrs.GroupCount and not shared:
         return "对象引用了未验证的组"
-    if attrs.MaterialIndex >= 0 or attrs.MaterialSource != ObjectMaterialSource.MaterialFromLayer:
+    if not shared and (attrs.MaterialIndex >= 0 or attrs.MaterialSource != ObjectMaterialSource.MaterialFromLayer):
         return "对象引用了未验证的材质"
     if attrs.ColorSource not in (ObjectColorSource.ColorFromLayer, ObjectColorSource.ColorFromObject):
         return "对象颜色依赖材质或父对象"
-    plain = normalized_attributes(attrs)
+    plain = attrs.Duplicate()
+    plain.LayerIndex = 0
     plain.ObjectId = Guid.Empty
     plain.Name = None
     defaults = ObjectAttributes()
     if definition_member:
         plain.Mode = defaults.Mode
+    if shared:
+        plain.RemoveFromAllGroups()
+        plain.MaterialIndex, plain.MaterialSource = defaults.MaterialIndex, defaults.MaterialSource
+        plain.LinetypeIndex, plain.LinetypeSource = defaults.LinetypeIndex, defaults.LinetypeSource
     plain.ObjectColor = defaults.ObjectColor
     plain.ColorSource = defaults.ColorSource
     if plain.ToJSON(WITHOUT_USER_DATA) != defaults.ToJSON(WITHOUT_USER_DATA):
@@ -406,11 +499,97 @@ def dependency_blockers(old, new, dependencies):
                                        definition_member=object_id in snapshot.definition_members)
                 if reason:
                     reasons.add(f"{object_id} {reason}")
-                for layer_id in snapshot.layer_lineage(snapshot.object_layers[object_id]):
-                    if layer_id in snapshot.layer_resources:
-                        reasons.add(f"图层 {snapshot.layer_resources[layer_id]} 含未验证的共享资源或参照")
+                reasons.update(layer_blockers(old, new, snapshot.object_layers[object_id]))
         blockers.extend(f"块定义 {label} {reason}" for reason in sorted(reasons))
     return blockers
+
+
+RESOURCE_LABELS = (("materials", "材质", "MaterialIndex"), ("linetypes", "线型", "LinetypeIndex"))
+
+
+def same_resource(old, new, name, first, second):
+    if first < 0 or second < 0:
+        return first == second
+    ident = resource_id(old.resources[name], first)
+    items = [snapshot.resource_items[name].get(ident) for snapshot in (old, new)]
+    return (ident == resource_id(new.resources[name], second) and None not in items
+            and resource_equal(*items))
+
+
+def resource_blockers(source, target, object_id, layers, *, writing=True):
+    """Why copying the object into target could change its look or any group outside the given layers."""
+    attrs = (source if writing else target).objects[object_id].Attributes
+    blockers = []
+    if writing:
+        for name, label, field in RESOURCE_LABELS:
+            index = getattr(attrs, field)
+            ident = resource_id(source.resources[name], index)
+            positions = {value: key for key, value in target.resources[name].items()}
+            if index >= 0 and not same_resource(source, target, name, index, positions.get(ident, -1)):
+                blockers.append(f"对象使用的{label}在目标文件中不存在或内容不同")
+    blockers.extend(group_blockers(source, target, (source if writing else target).group_ids(attrs), layers))
+    return blockers
+
+
+def group_blockers(source, target, groups, layers=None):
+    blockers = []
+    for group in groups:
+        item = source.resource_items["groups"].get(group) or target.resource_items["groups"].get(group)
+        if item is None:
+            blockers.append("对象所在的组记录缺失")
+            continue
+        # A group must stay on a single managed layer, even for multi-layer check-ins.
+        involved = {key: snapshot.layers[key]["full_path"]
+                    for snapshot in (source, target) for key in snapshot.group_layers.get(group, ())}
+        if len(involved) != 1 or (layers is not None and not involved.keys() <= layers):
+            blockers.append(f"组 {item.Name or group} 涉及多个图层或超出写回范围（{'、'.join(sorted(involved.values()))}），无法局部写回")
+    return blockers
+
+
+def layer_blockers(source, target, key):
+    blockers = []
+    for snapshot in (source, target):
+        for layer_id in snapshot.layer_lineage(key) if key in snapshot.layers else ():
+            if layer_id in snapshot.layer_resources:
+                blockers.append(f"图层 {snapshot.layer_resources[layer_id]} 来自外部参照或带有未验证的插件数据")
+    if key in source.layers and key in target.layers:
+        for name, label, _ in RESOURCE_LABELS:
+            if not same_resource(source, target, name, source.layer_links[key][name], target.layer_links[key][name]):
+                blockers.append(f"图层 {target.layers[key]['full_path']} 的{label}在两个版本中不同，只恢复物体会改变外观")
+    return list(dict.fromkeys(blockers))
+
+
+def resource_positions(model):
+    return {name: {str(item.Id): item.Index for item in getattr(model, table)} for name, table in RESOURCE_TABLES}
+
+
+def copy_attributes(source, object_id, candidate, tables, layer_index):
+    """Duplicate attributes for candidate, pointing layer, material, linetype and groups at its own tables."""
+    attrs = source.objects[object_id].Attributes.Duplicate()
+    groups = source.group_ids(attrs)
+    attrs.LayerIndex = layer_index
+    if attrs.MaterialIndex >= 0:
+        attrs.MaterialIndex = tables["materials"][resource_id(source.resources["materials"], attrs.MaterialIndex)]
+    if attrs.LinetypeIndex >= 0:
+        attrs.LinetypeIndex = tables["linetypes"][resource_id(source.resources["linetypes"], attrs.LinetypeIndex)]
+    attrs.RemoveFromAllGroups()
+    for group in groups:
+        if group not in tables["groups"]:
+            candidate.AllGroups.Add(source.resource_items["groups"][group])
+            tables["groups"] = {str(item.Id): item.Index for item in candidate.AllGroups}
+        attrs.AddToGroup(tables["groups"][group])
+    return attrs
+
+
+def verify_resources(actual, target, source):
+    for name, _ in RESOURCE_TABLES:
+        before, after = target.resource_items[name], actual.resource_items[name]
+        added = after.keys() - before.keys()
+        if before.keys() - after.keys() or added and (name != "groups" or added - source.resource_items[name].keys()):
+            raise RuntimeError(f"写回校验失败，共享资源表 {name} 发生变化")
+        for key, item in after.items():
+            if not resource_equal(item, (source.resource_items[name] if key in added else before)[key]):
+                raise RuntimeError(f"写回校验失败，共享资源内容发生变化 {name} {key}")
 
 
 def plan_restore(old, new, key, differences, dependencies):
@@ -424,13 +603,7 @@ def plan_restore(old, new, key, differences, dependencies):
         blockers.append("存在未归属任何块定义的内部对象，无法验证写回")
     blockers.extend(dependency_blockers(old, new, dependencies))
     if any(row["status"] != "unchanged" for row in differences):
-        for snapshot in (old, new):
-            if key in snapshot.layers:
-                for layer_id in snapshot.layer_lineage(key):
-                    if layer_id in snapshot.layer_resources:
-                        blocker = f"图层 {snapshot.layer_resources[layer_id]} 含未验证的共享资源或参照"
-                        if blocker not in blockers:
-                            blockers.append(blocker)
+        blockers.extend(reason for reason in layer_blockers(old, new, key) if reason not in blockers)
     operations = []
     for row in differences:
         object_id, status = row["object_id"], row["status"]
@@ -440,8 +613,11 @@ def plan_restore(old, new, key, differences, dependencies):
         elif status == "changed_membership":
             reason = "同一 ObjectId 在独立对象与定义成员之间切换，无法局部写回"
         elif status != "unchanged":
-            reasons = [write_support(model.objects[object_id])
+            reasons = [write_support(model.objects[object_id], shared=True)
                        for model in (old, new) if object_id in model.objects]
+            for writing, model in ((True, old), (False, new)):
+                if object_id in model.objects:
+                    reasons.extend(resource_blockers(old, new, object_id, {key}, writing=writing))
             reason = "；".join(sorted({item for item in reasons if item})) or None
         action = {"added": "delete", "deleted": "add", "modified": "replace",
                   "unchanged": "skip", "moved_layer": "skip", "changed_membership": "skip"}[status]
@@ -461,13 +637,14 @@ def plan_restore(old, new, key, differences, dependencies):
                     "target_name": after["name"] if after else None},
         "risks": ["还原指定层中的独立对象和可验证的块实例，沿用目标图层表和块定义表",
                   "GUID 变化只会表现为新增或删除，适配器不推断对象血缘",
-                  "仅按原生几何和序列化属性验证对象，不保证插件数据或共享资源保真"],
+                  "按原生几何、属性、材质、线型和组验证对象，不保证插件数据保真"],
     }
 
 
 def write_restore(old, new, key, plan, stage, target_path):
     # Use a separate model instance so the original target remains available for verification.
     with read_model(target_path) as candidate:
+        tables = resource_positions(candidate)
         for item in plan["operations"]:
             action, id_text = item["action"], item["object_id"]
             object_id = Guid(id_text)
@@ -475,8 +652,8 @@ def write_restore(old, new, key, plan, stage, target_path):
                 raise RuntimeError(f"删除目标对象失败 {id_text}")
             if action in ("add", "replace"):
                 obj = old.objects[id_text]
-                attrs = obj.Attributes.Duplicate()
-                attrs.LayerIndex = new.layers[old.object_layers[id_text]]["index"]
+                attrs = copy_attributes(old, id_text, candidate, tables,
+                                        new.layers[old.object_layers[id_text]]["index"])
                 geometry = obj.Geometry
                 if is_instance(geometry):
                     # The plan verified the same ParentIdefId and content in the
@@ -493,6 +670,7 @@ def write_restore(old, new, key, plan, stage, target_path):
         actual = Snapshot(saved)
         if actual.units != new.units or actual.layer_archives != new.layer_archives:
             raise RuntimeError("写回校验失败，目标单位或图层表发生变化")
+        verify_resources(actual, new, old)
         if actual.definitions.keys() != new.definitions.keys():
             raise RuntimeError("写回校验失败，目标块定义集合发生变化")
         for definition_id, definition in new.definitions.items():

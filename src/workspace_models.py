@@ -118,6 +118,8 @@ class WorkspaceModelsMixin:
         if model:
             result["model_id"] = model["model_id"]
             try:
+                # Read the marker first. A later write then shows up as a newer revision.
+                result.update(self.model_revision(model["model_id"]))
                 ledger = self._ledger(model["model_id"])
                 state, current, _ = self._model_status(model, ledger)
                 versions = [self._version_view(ledger, row, summary=True) for row in state["versions"]]
@@ -147,6 +149,11 @@ class WorkspaceModelsMixin:
     def model_detail(self, rel_path):
         with self._locked() as project:
             return self._detail(project, rel_path, isolate_unreadable=True)
+
+    def model_revision(self, model_id):
+        """Cheap change marker for an open page. Takes no lock and never reads the model."""
+        stamp = (self._ledger(model_id).root / "state.json").stat()
+        return {"model_id": model_id, "revision": f"{stamp.st_mtime_ns}-{stamp.st_size}"}
 
     def _registered_ledger(self, project, model_id):
         if model_id not in project["models"]:

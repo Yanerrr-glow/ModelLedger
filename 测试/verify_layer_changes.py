@@ -28,10 +28,16 @@ from workspace_store import WorkspaceStore
 EMPTY = "00000000-0000-0000-0000-000000000000"
 
 
+NO_USER_DATA = SimpleNamespace(Count=0)
+
+
 class Layer:
+    UserData = NO_USER_DATA
+
     def __init__(self, ident, index, name, parent=EMPTY, color="gray", visible=True):
         self.Id, self.Index, self.Name, self.ParentLayerId = ident, index, name, parent
         self.color, self.IsVisible = color, visible
+        self.RenderMaterialIndex = self.LinetypeIndex = -1
 
     @property
     def FullPath(self):
@@ -45,6 +51,8 @@ class Layer:
 
 
 class Archive:
+    UserData = NO_USER_DATA
+
     def __init__(self, value):
         self.value = value
 
@@ -55,10 +63,50 @@ class Archive:
         return self.value["members"]
 
 
-def model_object(ident, shape, layer=0, visible=True):
-    attrs = Archive({"id": ident, "visible": visible, "layer": layer})
-    attrs.ObjectId, attrs.LayerIndex, attrs.Visible = ident, layer, visible
-    return SimpleNamespace(Attributes=attrs, Geometry=Archive(shape))
+class Attributes(Archive):
+    """Object attributes whose layer, material and group are table positions."""
+    def __init__(self, value, layer=0, visible=True, material=-1, groups=()):
+        super().__init__(value)
+        self.ObjectId, self.Visible = value["id"], visible
+        self.LayerIndex, self.MaterialIndex, self.LinetypeIndex = layer, material, -1
+        self.groups = list(groups)
+
+    def Duplicate(self):
+        return Attributes(self.value, self.LayerIndex, self.Visible, self.MaterialIndex, self.groups)
+
+    def GetGroupList(self):
+        return self.groups or None
+
+    def RemoveFromAllGroups(self):
+        self.groups = []
+
+    def ToJSON(self, _):
+        return json.dumps([self.value, self.LayerIndex, self.MaterialIndex, self.groups])
+
+
+class Geometry(Archive):
+    """Archive whose bounding box cache and display mesh are optional, as in Rhino files."""
+    Surfaces = ()
+
+    def __init__(self, value, cached=True, mesh=None):
+        super().__init__(value)
+        self.cached, self.mesh = cached, mesh
+
+    def GetType(self):
+        return SimpleNamespace(Name="Brep")
+
+    def GetBoundingBox(self, accurate):
+        assert accurate is False
+        self.cached = True
+
+    def ToJSON(self, options):
+        mesh = self.mesh if getattr(options, "WriteRenderMeshes", True) else None
+        return json.dumps([self.value, self.cached, mesh])
+
+
+def model_object(ident, shape, layer=0, visible=True, **links):
+    attrs = Attributes({"id": ident, "visible": visible}, layer, visible, **links)
+    return SimpleNamespace(Attributes=attrs, Geometry=Geometry(shape))
 
 
 def sample(layers, objects, definitions=()):
@@ -78,7 +126,7 @@ def states(result):
 class FingerprintTests(unittest.TestCase):
     def setUp(self):
         common = SimpleNamespace(FromJSON=lambda value: Layer(*json.loads(value)))
-        rhino = SimpleNamespace(FileIO=SimpleNamespace(SerializationOptions=object),
+        rhino = SimpleNamespace(FileIO=SimpleNamespace(SerializationOptions=SimpleNamespace),
                                 Runtime=SimpleNamespace(CommonObject=common))
         system = SimpleNamespace(Guid=SimpleNamespace(Empty=EMPTY))
         self.enterContext(patch.dict(sys.modules, Rhino=rhino, System=system))
@@ -95,6 +143,32 @@ class FingerprintTests(unittest.TestCase):
         self.assertEqual(states(compare_layer_indexes(before, layer_fingerprints(model))), {"A": ["content_modified"]})
         model.Objects = [self.a, model_object("2", {"bbox": [0, 4], "vertices": [0, 3, 4]})]
         self.assertEqual(states(compare_layer_indexes(before, layer_fingerprints(model))), {"A": ["content_modified"]})
+
+    def test_saved_caches_do_not_count_as_changes(self):
+        before = layer_fingerprints(sample([self.layer], [self.a]))
+        resaved = model_object("1", self.a.Geometry.value)
+        resaved.Geometry = Geometry(self.a.Geometry.value, cached=False, mesh=[1, 2])
+        inner = resaved.Geometry.Surfaces = (Geometry("revolved", cached=False),)
+        self.assertEqual(layer_fingerprints(sample([self.layer], [resaved])), before)
+        self.assertTrue(inner[0].cached)
+
+    def test_shifted_table_positions_do_not_count_as_changes(self):
+        def table(*ids):
+            return [SimpleNamespace(Index=index, Id=ident, ToJSON=lambda _, ident=ident: ident)
+                    for index, ident in enumerate(ids)]
+
+        def index(position, *ids):
+            layer = Layer("A", position, "Original")
+            layer.RenderMaterialIndex = position
+            obj = model_object("1", {"bbox": [0, 4]}, position, material=position, groups=[position])
+            model = sample([layer], [obj])
+            model.AllMaterials, model.AllGroups = table(*ids), table(*ids)
+            return layer_fingerprints(model)
+
+        before = index(1, "gone", "kept")
+        self.assertEqual(states(compare_layer_indexes(before, index(0, "kept"))), {"A": ["unchanged"]})
+        self.assertEqual(states(compare_layer_indexes(before, index(0, "other"))),
+                         {"A": ["content_modified", "attributes_modified"]})
 
     def test_layer_identity_and_properties(self):
         before = layer_fingerprints(sample([self.layer, Layer("B", 1, "Old")], [self.a]))

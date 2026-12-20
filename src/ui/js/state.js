@@ -48,6 +48,8 @@
   const state = {
     health: {
       rhino_online: false,
+      rhino_listening: false,
+      rhino_timed_out: false,
       rhino_version: "",
       active_doc: "",
       doc_modified: false,
@@ -198,6 +200,9 @@
 
     // 文件目录视图（Level 1）
     filesOfflineBanner: $("filesOfflineBanner"),
+    filesBannerStarting: $("filesBannerStarting"),
+    filesBannerTimeout: $("filesBannerTimeout"),
+    filesBannerOffline: $("filesBannerOffline"),
     filesBannerRetryBtn: $("filesBannerRetryBtn"),
     filesDirectoryView: $("filesDirectoryView"),
     dirBreadcrumbs: $("dirBreadcrumbs"),

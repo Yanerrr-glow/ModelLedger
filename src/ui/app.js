@@ -4,6 +4,7 @@
  */
 
 import { bindEvents } from "./js/events.js";
+import { startModelWatch } from "./js/model-watch.js";
 import { dom, getRememberedOwner, state } from "./js/state.js";
 import { makeUuid } from "./js/utils.js";
 import { loadHealth, openWorkspace, updateVisibleViews } from "./js/workspace.js";
@@ -49,6 +50,7 @@ import { loadHealth, openWorkspace, updateVisibleViews } from "./js/workspace.js
     dom.utOwnerInput.value = getRememberedOwner();
     dom.utsOwnerInput.value = getRememberedOwner();
     bindEvents();
+    startModelWatch();
     updateVisibleViews();
     await loadHealth({ silent: false });
     startDesktopLifecycleHooks();

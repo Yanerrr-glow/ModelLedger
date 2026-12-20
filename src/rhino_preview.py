@@ -62,7 +62,8 @@ def probe_rhino(port):
     try:
         return {"online": True, **run(port, HEALTH_SOURCE, {"action": "health"}, timeout=2)}
     except (RuntimeError, ValueError, TypeError, AttributeError):
-        return {"online": False}
+        # The port is open, but Rhino is still starting or busy with another task.
+        return {"online": False, "listening": True}
 
 
 def open_in_rhino(port, path):
@@ -101,6 +102,14 @@ def open_in_rhino(port, path):
         folder.rmdir()
     if "error" in result:
         raise RhinoOpenError(result["error"])
+    # For a second or two after a document switch, requests can come back empty and look
+    # offline, even after one good reply. Wait for several in a row, so a caller opening
+    # another file next is not refused.
+    until = time.monotonic() + 8
+    steady = 0
+    while steady < 4 and time.monotonic() < until:
+        steady = steady + 1 if probe_rhino(port)["online"] else 0
+        time.sleep(.15)
     return result
 
 

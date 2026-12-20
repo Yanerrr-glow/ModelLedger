@@ -1,10 +1,11 @@
 """Fingerprint a File3dm inside Rhino for version indexes and recovery points."""
 
+import base64
 import hashlib
 import json
 
 
-LAYER_INDEX_ALGORITHM = 1
+LAYER_INDEX_ALGORITHM = 2
 SHARED_TABLES = (
     ("materials", "AllMaterials"),
     ("block_definitions", "AllInstanceDefinitions"),
@@ -75,11 +76,74 @@ def fingerprint_digest(value):
     return hashlib.sha256(_FINGERPRINT_ENCODER.encode(value).encode("utf-8")).hexdigest()
 
 
+def archive_json(item, options):
+    """Serialize item. Rhino reverses attached user data on every save, so sort those chunks."""
+    text = item.ToJSON(options)
+    if item.UserData.Count < 2:
+        return text
+    value = json.loads(text)
+    data = base64.b64decode(value["data"])
+    # OpenNURBS class chunk: code, 64-bit length, then child chunks. 0x00027FFD is one user data item.
+    start, plain, user_data = 12, [], []
+    end = 12 + int.from_bytes(data[4:12], "little")
+    if data[:4] != b"\xfa\x7f\x02\x00" or end > len(data):
+        return text
+    while start + 12 <= end:
+        stop = start + 12 + int.from_bytes(data[start + 4:start + 12], "little")
+        code = data[start:start + 4]
+        if code == b"\xff\x7f\x02\x80":
+            break
+        if stop > end:
+            return text
+        (user_data if code == b"\xfd\x7f\x02\x00" else plain).append(data[start:stop])
+        start = stop
+    if len(user_data) < 2:
+        return text
+    chunks = [data[:12], *plain, *sorted(user_data), data[start:]]
+    value["data"] = base64.b64encode(b"".join(chunks)).decode("ascii")
+    return json.dumps(value, sort_keys=True)
+
+
+def geometry_archive(geometry, options):
+    # Breps and revolved surfaces save lazily cached bounding boxes. Saving can write
+    # an empty cache, so fill it before comparing. Options must leave out cached display meshes.
+    geometry.GetBoundingBox(False)
+    if geometry.GetType().Name == "Brep":
+        for surface in geometry.Surfaces:
+            surface.GetBoundingBox(False)
+    return archive_json(geometry, options)
+
+
+RESOURCE_TABLES = (("materials", "AllMaterials"), ("linetypes", "AllLinetypes"), ("groups", "AllGroups"))
+
+
+def resource_ids(model):
+    """Table positions shift when an earlier entry is deleted. Ids do not."""
+    return {name: {item.Index: str(item.Id) for item in getattr(model, table)} for name, table in RESOURCE_TABLES}
+
+
+def resource_id(ids, index):
+    return index if index < 0 else ids.get(index, f"missing {index}")
+
+
+def attributes_archive(attrs, ids, options):
+    """Object attributes with shifting table positions replaced by ids. The layer is compared separately."""
+    copy = attrs.Duplicate()
+    links = [resource_id(ids["materials"], copy.MaterialIndex), resource_id(ids["linetypes"], copy.LinetypeIndex),
+             sorted(str(resource_id(ids["groups"], index)) for index in copy.GetGroupList() or ())]
+    copy.LayerIndex = 0
+    copy.MaterialIndex = copy.LinetypeIndex = -1
+    copy.RemoveFromAllGroups()
+    return [archive_json(copy, options), links]
+
+
 def layer_fingerprints(model, diagnostics=None, legacy=False):
     import Rhino
     import System
 
     options = Rhino.FileIO.SerializationOptions()
+    geometry_options = Rhino.FileIO.SerializationOptions()
+    geometry_options.WriteRenderMeshes = geometry_options.WriteAnalysisMeshes = False
     model_layers = list(model.AllLayers)
     keys = {layer.Index: (layer.FullPath if legacy else str(layer.Id)) for layer in model_layers}
     hidden = {keys[layer.Index]: 0 for layer in model_layers if not layer.IsVisible}
@@ -87,13 +151,13 @@ def layer_fingerprints(model, diagnostics=None, legacy=False):
     groups = {key: [] for key in keys.values()}
     if not legacy and (len(groups) != len(model_layers) or str(System.Guid.Empty) in groups):
         raise ValueError("图层 GUID 或索引缺失或重复")
+    ids = None if legacy else resource_ids(model)
     rows = {}
     for layer in model_layers:
         key = keys[layer.Index]
         serialized = layer.ToJSON(options)
-        attributes = fingerprint_digest(serialized)
         if legacy:
-            groups[key].append(attributes)
+            groups[key].append(fingerprint_digest(serialized))
             continue
         # Compare other layer properties even when a layer is also renamed or moved.
         detached = Rhino.Runtime.CommonObject.FromJSON(serialized)
@@ -102,12 +166,17 @@ def layer_fingerprints(model, diagnostics=None, legacy=False):
         try:
             detached.Name = "Layer"
             detached.ParentLayerId = System.Guid.Empty
-            properties = fingerprint_digest(detached.ToJSON(options))
+            links = [resource_id(ids["materials"], layer.RenderMaterialIndex),
+                     resource_id(ids["linetypes"], layer.LinetypeIndex)]
+            detached.Index = 0
+            detached.RenderMaterialIndex = detached.LinetypeIndex = -1
+            properties = fingerprint_digest([archive_json(detached, options), links])
         finally:
             detached.Dispose()
         rows[key] = {"name": layer.Name, "full_path": layer.FullPath,
                      "parent_layer_id": str(layer.ParentLayerId),
-                     "attributes": attributes, "properties": properties}
+                     "attributes": fingerprint_digest([properties, layer.Name, str(layer.ParentLayerId)]),
+                     "properties": properties}
 
     object_digests = {}
     for obj in model.Objects:
@@ -116,7 +185,10 @@ def layer_fingerprints(model, diagnostics=None, legacy=False):
         if key in off or not attrs.Visible:
             hidden[key] = hidden.get(key, 0) + 1
         geometry = obj.Geometry
-        parts = [attrs.ToJSON(options), geometry.ToJSON(options)]
+        if legacy:
+            parts = [attrs.ToJSON(options), geometry.ToJSON(options)]
+        else:
+            parts = [json.dumps(attributes_archive(attrs, ids, options)), geometry_archive(geometry, geometry_options)]
         object_id = str(attrs.ObjectId)
         digest = fingerprint_digest(parts if legacy else [object_id, *parts])
         groups[key].append(digest)

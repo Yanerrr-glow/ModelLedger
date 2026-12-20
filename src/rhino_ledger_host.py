@@ -7,7 +7,7 @@ import struct
 import xml.etree.ElementTree as ET
 
 from Rhino.DocObjects import Layer
-from Rhino.FileIO import BinaryArchiveReader
+from Rhino.FileIO import BinaryArchiveException, BinaryArchiveReader
 from System import Boolean, Func
 
 
@@ -53,6 +53,38 @@ def render_archive_digest(data):
     return digest.hexdigest()
 
 
+def read_plugin_data(model, entry):
+    """Return the raw bytes. One call per byte is slow for archives over 1 MB, so read 16 at a time.
+
+    Rhino does not report the length. Reading past the end raises, so count whole blocks first.
+    """
+    blocks = 0
+    data = bytearray()
+
+    def count(owner, reader):
+        nonlocal blocks
+        while not reader.AtEnd():
+            reader.ReadGuid()
+            blocks += 1
+        return True
+
+    def read(owner, reader):
+        for _ in range(blocks):
+            data.extend(bytes(reader.ReadGuid().ToByteArray()))
+        while not reader.AtEnd():
+            data.append(reader.ReadByte())
+        return not reader.ReadErrorOccured
+
+    try:
+        model.PlugInData.TryRead(entry, Func[File3dm, BinaryArchiveReader, Boolean](count))
+    except BinaryArchiveException:
+        # Fewer than 16 bytes are left after the last whole block.
+        pass
+    if not model.PlugInData.TryRead(entry, Func[File3dm, BinaryArchiveReader, Boolean](read)):
+        raise ValueError(f"无法校验文档渲染存档 ({entry.PlugInId})")
+    return bytes(data)
+
+
 def plugin_archives(model):
     # The built-in render archive is present even in the plain 3dm samples.
     # Verify its bytes without interpreting or transferring plugin data.
@@ -61,16 +93,7 @@ def plugin_archives(model):
         plugin_id = str(entry.PlugInId)
         if plugin_id != RDK_PLUGIN_ID:
             raise ValueError(f"文档含未验证的插件数据 ({plugin_id})")
-        data = bytearray()
-
-        def read_archive(owner, reader):
-            while not reader.AtEnd():
-                data.append(reader.ReadByte())
-            return not reader.ReadErrorOccured
-
-        if not model.PlugInData.TryRead(entry, Func[File3dm, BinaryArchiveReader, Boolean](read_archive)):
-            raise ValueError(f"无法校验文档渲染存档 ({plugin_id})")
-        archives.append(render_archive_digest(data))
+        archives.append(render_archive_digest(read_plugin_data(model, entry)))
     return archives
 
 
@@ -113,7 +136,12 @@ def layer_label(key, *snapshots):
 def normalized_layer_archive(layer):
     copy = Layer.FromJSON(layer.ToJSON(SERIALIZATION))
     copy.Index = 0
-    return copy.ToJSON(SERIALIZATION)
+    return archive_json(copy, SERIALIZATION)
+
+
+def has_resources(snapshot, key):
+    """Layer definitions with table references are not rewritten yet. Their objects can be."""
+    return key in snapshot.layer_resources or any(index >= 0 for index in snapshot.layer_links.get(key, {}).values())
 
 
 def ledger_snapshot(model):
@@ -152,7 +180,7 @@ def scan(old_model, new_model, *, check_write_support=False, snapshots=None):
                         affected[child].append(f"{reason}，波及 {layer_label(child, new, old)}")
         if after is None and any(old.object_layers.get(member) == key for member in old.definition_members):
             blockers.append(f"{reason}，图层仍被块定义成员引用")
-        if check_write_support and after is not None and (key in new.layer_resources or key in old.layer_resources):
+        if check_write_support and after is not None and (has_resources(new, key) or has_resources(old, key)):
             blockers.append(f"{reason}，包含未验证的共享资源或参照")
 
     for key in sorted(old.top_level.keys() | new.top_level.keys()):
@@ -171,8 +199,11 @@ def scan(old_model, new_model, *, check_write_support=False, snapshots=None):
             reason = (f"对象 {name} ({key}) 跨图层移动，"
                       f"{layer_label(old.top_level[key], old)} → {layer_label(new.top_level[key], new)}")
         if check_write_support:
-            reasons = {write_support(snapshot.objects[key])
+            reasons = {write_support(snapshot.objects[key], shared=True)
                        for snapshot in (old, new) if key in snapshot.top_level} - {None}
+            groups = {group for snapshot in (old, new) if key in snapshot.top_level
+                      for group in snapshot.group_ids(snapshot.objects[key].Attributes)}
+            reasons.update(group_blockers(new, old, groups))
             blockers.extend(f"对象 {name} ({key}) {problem}" for problem in sorted(reasons))
         for owner in sorted(owners):
             resource = owner if owner in old.layers else LAYER_STRUCTURE_ID
@@ -297,7 +328,7 @@ def apply_scope(work, head, scope, head_path, output):
     for key in sorted(created | deleted | updated):
         if key not in created and (not structure or key not in layers):
             blockers.append(f"图层定义变化超出签出范围 {layer_label(key, source, target)} ({key})")
-        if key in created | updated and (key in source.layer_resources or key in target.layer_resources):
+        if key in created | updated and (has_resources(source, key) or has_resources(target, key)):
             blockers.append(f"图层含未验证的共享资源或参照 {layer_label(key, source, target)} ({key})")
     for key in sorted(target.layers.keys() - layers):
         if deleted.intersection(target.layer_lineage(key)):
@@ -318,12 +349,10 @@ def apply_scope(work, head, scope, head_path, output):
         for snapshot, layer in ((target, old_layer), (source, new_layer)):
             if layer is None:
                 continue
-            reason = write_support(snapshot.objects[key])
-            if reason:
-                blockers.append(f"对象 {key} {reason}")
-            for ancestor in snapshot.layer_lineage(layer):
-                if ancestor in snapshot.layer_resources:
-                    blockers.append(f"图层 {snapshot.layer_resources[ancestor]} 含未验证的共享资源或参照")
+            reasons = [write_support(snapshot.objects[key], shared=True),
+                       *resource_blockers(source, target, key, managed, writing=snapshot is source)]
+            blockers.extend(f"对象 {key} {reason}" for reason in reasons if reason)
+            blockers.extend(layer_blockers(source, target, layer))
         if old_layer is not None:
             remove.append(key)
         if new_layer is not None:
@@ -334,6 +363,7 @@ def apply_scope(work, head, scope, head_path, output):
     try:
         with read_model(head_path) as candidate:
             table = candidate.AllLayers
+            positions = resource_positions(candidate)
             paths = {layer.FullPath.casefold() for layer in table}
             for key in sorted(created, key=lambda item: (len(source.layer_lineage(item)), item)):
                 layer = work.AllLayers.FindId(Guid(key))
@@ -360,8 +390,8 @@ def apply_scope(work, head, scope, head_path, output):
                     raise RuntimeError(f"删除目标对象失败 {key}")
             for key in write:
                 obj = source.objects[key]
-                attrs = obj.Attributes.Duplicate()
-                attrs.LayerIndex = table.FindId(Guid(source.top_level[key])).Index
+                attrs = copy_attributes(source, key, candidate, positions,
+                                        table.FindId(Guid(source.top_level[key])).Index)
                 if is_instance(obj.Geometry):
                     written = candidate.Objects.AddInstanceObject(obj.Geometry, attrs)
                 else:
