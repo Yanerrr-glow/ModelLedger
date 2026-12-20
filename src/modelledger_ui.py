@@ -578,7 +578,7 @@ class Workbench:
         layer = field(data, "layer") if action != "layers" else None
         hashes = {path: sha256(path) for path in (old, new)}
         if action in ("layers", "diff"):
-            result = rhino.workbench(action, old=old, new=new, layer=layer)
+            result = rhino.workbench(action, old=old, new=new, layer=layer, interactive=True)
         else:
             binding = [str(ledger.root), layer, [[str(path), digest] for path, digest in hashes.items()]]
             token = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
@@ -607,8 +607,8 @@ class Workbench:
                     filename = f"{old_version}_to_{target}_{slug}_{stamp}-{restore_id}.3dm"
                     args.output = cache_path(ledger.root, "restored", filename)
                     extra["restore_id"] = restore_id
-                return {**execute_restore(args, source=rhino.workbench_source), **extra}
-            result = {**execute_restore(args, source=rhino.workbench_source), "preview_token": token}
+                return {**execute_restore(args, source=rhino.interactive_source), **extra}
+            result = {**execute_restore(args, source=rhino.interactive_source), "preview_token": token}
         if any(sha256(path) != digest for path, digest in hashes.items()):
             raise ApiError(409, "读取期间模型发生变化，请保存完成后重试")
         return result

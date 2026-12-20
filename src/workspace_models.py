@@ -521,11 +521,11 @@ class WorkspaceModelsMixin:
                          for version in (old, new))
         hashes = {path: sha256(path) for path in (before, after)}
         if action in ("layers", "diff"):
-            result = adapter.workbench(action, old=before, new=after, layer=layer)
+            result = adapter.workbench(action, old=before, new=after, layer=layer, interactive=True)
         else:
             args = SimpleNamespace(action="restore", port=adapter.port, old=before, new=after, layer=layer,
                                    output=output, expected_hashes=hashes)
-            result = execute_restore(args, source=adapter.workbench_source)
+            result = execute_restore(args, source=adapter.interactive_source)
             if output is None:
                 binding = [str(ledger.root), layer, [[str(path), digest] for path, digest in hashes.items()]]
                 # Keep the same comparison envelope as the standalone workbench.

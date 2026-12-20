@@ -5,11 +5,11 @@ from pathlib import Path
 
 if __package__:
     from .ledger_core import Comparison, Container, Impact
-    from .rhino_host import run
+    from .rhino_host import interactive_source, run
     from .rhino_preview import open_in_rhino, publish_version_cache, workbench_source
 else:
     from ledger_core import Comparison, Container, Impact
-    from rhino_host import run
+    from rhino_host import interactive_source, run
     from rhino_preview import open_in_rhino, publish_version_cache, workbench_source
 
 
@@ -37,9 +37,14 @@ class RhinoAdapter:
     def logical_resources(self, snapshot):
         return [Container(LAYER_STRUCTURE_ID, "图层结构", "图层结构")]
 
-    def workbench(self, action, *, timeout=120, **values):
+    @property
+    def interactive_source(self):
+        return interactive_source(self.workbench_source)
+
+    def workbench(self, action, *, timeout=120, interactive=False, **values):
         request = {"action": action, **{key: str(value) for key, value in values.items()}}
-        return run(self.port, self.workbench_source, request, timeout=timeout)
+        source = self.interactive_source if interactive and action in ("layers", "diff") else self.workbench_source
+        return run(self.port, source, request, timeout=timeout)
 
     def capture_version_cache(self, snapshot_path, preview_png_path):
         options = {"mesh_vertex_limit": 100000} if self.defer_dense_index else {}
