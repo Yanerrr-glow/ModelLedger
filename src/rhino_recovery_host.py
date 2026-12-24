@@ -39,7 +39,14 @@ def recovery_fingerprints(Rhino, path, *, legacy):
         if legacy:
             return layer_fingerprints(model, legacy=True)
         try:
-            return layer_fingerprints(model)
+            result = layer_fingerprints(model, display=True)
+            if "display" in result:
+                try:
+                    result["display"]["document"] = fingerprint_digest(document_state(model))
+                except Exception:
+                    # Unknown plug-in data cannot certify a presentation-only change.
+                    result["display"]["document"] = None
+            return result
         except Exception as exc:
             result = layer_fingerprints(model, legacy=True)
             return {**result, "layer_index_error": f"{type(exc).__name__}: {exc}"}

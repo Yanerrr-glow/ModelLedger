@@ -349,7 +349,7 @@ class WorkspaceModelsMixin:
         recovery = Recovery(self.root, self.rhino_port, group["owner"], group["session"], locked_store=self)
         recovery._settle(group)
 
-    def _clean_history(self, project, ledger):
+    def _history_references(self, project, ledger, *, include_completed=False):
         model = ledger.root.name
         keep = {r["version_id"] for m in project["milestones"] for r in m.get("models", [])
                 if r["model_id"] == model}
@@ -358,7 +358,8 @@ class WorkspaceModelsMixin:
             keep.update((row["source_version"], row["target_version"]))
         for path in self._internal("recovery").glob("*.json"):
             group = read_json(self._internal("recovery", path.name))
-            if group.get("model") != model or group.get("status") in ("recorded", "unchanged", "boundary"):
+            if group.get("model") != model or (not include_completed and
+                    group.get("status") in ("recorded", "unchanged", "boundary")):
                 continue
             keep.update((group.get("head"), group.get("version")))
             for item in [group, *group.get("edits", [])]:
@@ -377,7 +378,10 @@ class WorkspaceModelsMixin:
         for ref in refs:
             if ref["model_id"] == model:
                 keep.update((ref["old_version"], ref["new_version"]))
-        return ledger.clean_checkpoints(keep)
+        return keep
+
+    def _clean_history(self, project, ledger):
+        return ledger.clean_checkpoints(self._history_references(project, ledger))
 
     def _after_commit(self, project, ledger):
         try:

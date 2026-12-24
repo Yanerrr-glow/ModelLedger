@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from queue import Queue
 import shutil
 import stat
 import subprocess
@@ -30,7 +31,7 @@ if __package__:
     from .rhino_adapter import RhinoAdapter
     from .rhino_recovery import recovery_enabled, set_recovery_enabled
     from .rhino_host import RhinoConnectionError
-    from .rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, capture_version_cache,
+    from .rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, capture_version_cache, run_workbench,
                                 probe_rhino, read_version_cache)
     from .workspace_store import WorkspaceError, WorkspaceStore, ZONES, file_lock, read_json, write_json
 else:
@@ -42,7 +43,7 @@ else:
     from rhino_adapter import RhinoAdapter
     from rhino_recovery import recovery_enabled, set_recovery_enabled
     from rhino_host import RhinoConnectionError
-    from rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, capture_version_cache,
+    from rhino_preview import (VERSION_ID, RhinoOpenError, cache_path, capture_version_cache, run_workbench,
                                probe_rhino, read_version_cache)
     from workspace_store import WorkspaceError, WorkspaceStore, ZONES, file_lock, read_json, write_json
 
@@ -143,11 +144,15 @@ class SaveWatcher:
         self.lock = Lock()
         self.stop = Event()
         self.worker = None
+        self.display_jobs = Queue()
+        self.classifier = None
 
     def watch(self, store):
         with self.lock:
             self.stores[store.root] = store
             if self.worker is None:
+                self.classifier = Thread(target=self._classify, daemon=True, name="model-display-check")
+                self.classifier.start()
                 self.worker = Thread(target=self.run, daemon=True, name="model-save-watch")
                 self.worker.start()
 
@@ -155,6 +160,43 @@ class SaveWatcher:
         self.stop.set()
         if self.worker:
             self.worker.join(timeout=5)
+            self.display_jobs.put(None)
+            self.classifier.join(timeout=5)
+
+    def _classify(self):
+        while (job := self.display_jobs.get()) is not None:
+            if self.stop.is_set():
+                return
+            try:
+                self.classify(*job)
+            except Exception:
+                # The regular checkpoint has already been published.
+                logging.warning("显示状态无法核实，保留完整检查点", exc_info=True)
+
+    @staticmethod
+    def classify(store, mid, key):
+        ledger = store._ledger(mid)
+        with ledger._locked():
+            rows = ledger._read()["versions"]
+            current = rows.get(key)
+            if not current or current.get("display_proof") or current["parent_id"] not in rows:
+                return
+            parent = rows[current["parent_id"]]
+        # No workspace or ledger lock while Rhino reads immutable files.
+        evidence = {}
+        for row in (parent, current):
+            proof = row.get("display_proof")
+            if not proof:
+                path = ledger._version_path(row)
+                proof = run_workbench(store.rhino_port, "display_proof", snapshot=path)
+            if not all(re.fullmatch("[a-f0-9]{64}", proof.get(k, "")) for k in ("model", "view", "document")):
+                return
+            evidence[row["sha256"]] = proof
+        with store._locked(recover=False) as project:
+            if mid not in project["models"] or store._internal("project-transaction.json").exists():
+                return
+            protected = store._history_references(project, ledger, include_completed=True)
+            ledger.fold_display(key, evidence, protected)
 
     def run(self):
         while not self.stop.wait(0.75):
@@ -200,9 +242,11 @@ class SaveWatcher:
                             if ledger.file_stamp(path) != stamp:
                                 continue
                             store._finish_pending_edit(ledger)
-                            ledger.checkpoint(path, "本机设计师", uuid4().hex, "手动保存",
-                                              source="manual-save", expected_head=state["head"],
-                                              expected_digest=digest)
+                            saved = ledger.checkpoint(path, "本机设计师", uuid4().hex, "手动保存",
+                                                      source="manual-save", expected_head=state["head"],
+                                                      expected_digest=digest)
+                            if not saved.get("reused"):
+                                self.display_jobs.put((store, mid, saved["version"]["version_id"]))
                     self.seen[key] = (stamp, None)
                     self.errors.pop(key, None)
                 except (ValueError, KeyError, OSError, RuntimeError) as exc:

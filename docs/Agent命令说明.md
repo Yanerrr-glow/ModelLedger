@@ -6,6 +6,10 @@
 
 ## 检查点与正式提交
 
+同一模型继续编辑时，向 Rhino MCP 的 `ledger_status` 传入上次核对的版本号，例如 `{"since":"v3.2"}`。若返回 `display_only=true` 且 `review_required=false`，该版本到当前 `head` 之间只有图层显隐或排序变化，直接沿用已有模型判断，无需逐层查询差异。纯显示编辑的成功回执也会给出这两个标记和空的 `layers`。混合修改、隐藏对象、疑似备份或证据不足时按原流程核对。
+
+免查只覆盖已确认的检查点区间或本次编辑。仍需确认活动文档、目标对象、签出和未保存修改。CLI 的 `context` 在有纯显示尾段时给出起点 `display_only_since` 和次数 `display_saves`，如果上次核对的版本更早，仍须检查之前的变化。
+
 Agent 备份默认使用检查点。只有用户明确要求提交正式版本时，Agent 才能调用 record 或提交操作。工作文件要先保存到磁盘，接管模式下的 Rhino 实时编辑则由恢复组捕获。Agent 编辑后尚未存盘时，checkpoint 与 record 会拒绝读取较旧的磁盘文件，先在 Rhino 中保存再重试。手动保存监听与接管开关彼此独立。
 
 ```powershell

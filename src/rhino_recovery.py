@@ -9,24 +9,27 @@ from uuid import UUID, uuid4
 if __package__:
     from .modelledger_paths import user_state_directory
     from .ledger_core import LedgerBlocked, LedgerConflict, sha256
+    from .rhino_layer_fingerprint import ARCHIVE
     from .rhino_adapter import RhinoAdapter
     from .rhino_host import run
     from .rhino_layer_changes import compare_layer_indexes
-    from .rhino_preview import FINGERPRINT_SOURCE, read_layer_index, rebuild_layer_index
+    from .rhino_preview import read_layer_index, rebuild_layer_index
     from .workspace_common import read_json, write_json
     from .workspace_store import WorkspaceStore
 else:
     from modelledger_paths import user_state_directory
     from ledger_core import LedgerBlocked, LedgerConflict, sha256
+    from rhino_layer_fingerprint import ARCHIVE
     from rhino_adapter import RhinoAdapter
     from rhino_host import run
     from rhino_layer_changes import compare_layer_indexes
-    from rhino_preview import FINGERPRINT_SOURCE, read_layer_index, rebuild_layer_index
+    from rhino_preview import read_layer_index, rebuild_layer_index
     from workspace_common import read_json, write_json
     from workspace_store import WorkspaceStore
 
 
-HOST = FINGERPRINT_SOURCE + "\n" + Path(__file__).with_name("rhino_recovery_host.py").read_text(encoding="utf-8")
+HOST = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8") for name in (
+    "rhino_file3dm.py", "rhino_ledger_host.py", "rhino_layer_fingerprint.py", "rhino_recovery_host.py"))
 
 
 def recovery_enabled():
@@ -45,6 +48,17 @@ def set_recovery_enabled(enabled):
     folder = user_state_directory()
     folder.mkdir(parents=True, exist_ok=True)
     write_json(folder / "rhino-auto-record.json", {"enabled": enabled})
+
+
+def display_only(before, after):
+    a, b = before.get("display"), after.get("display")
+    return bool(a and b and a.get("model") and a["model"] == b.get("model")
+                and a.get("document") and a["document"] == b.get("document")
+                and a.get("view") and b.get("view") and a["view"] != b["view"])
+
+
+def changed(before, after):
+    return any(changes(before, after)) or before.get("display") != after.get("display")
 
 
 def changes(before, after):
@@ -149,13 +163,25 @@ class Recovery:
         # fingerprint sets and the prior snapshot before reusing a checkpoint.
         if (previous and previous.get("checkpoint") == group["head"]
                 and previous.get("algorithm") == capture.get("algorithm")
-                and not any(changes(previous, capture))):
+                and not changed(previous, capture)):
             self._verified_path(group["model"], previous)
             return dict(previous)
         path = self._verified_path(group["model"], capture)
+        if key.startswith("before-") and capture.get("modified") is False and capture.get("display"):
+            # Reuse a verified, clean disk baseline after manual presentation edits.
+            # The live 3dm capture itself differs in timestamps and thumbnail bytes.
+            head = ledger._read()["versions"][group["head"]]
+            proof = head.get("display_proof", {})
+            if (head.get("display_parent") and all(proof.get(k) == capture["display"][k] for k in ("model", "view", "document"))
+                    and Path(group["doc"][2]).is_file() and sha256(Path(group["doc"][2])) == head["sha256"]):
+                ledger._version_path(head)
+                record = dict(capture, checkpoint=group["head"], sha256=head["sha256"])
+                record.pop("file")
+                return record
+        presentation = bool(not key.startswith("before-") and group["edits"][-1].get("display_only"))
         row = ledger.checkpoint(path, group["owner"], group["id"] + "-" + key, message,
                                 source="agent", session=group["session"],
-                                expected_head=group["head"])["version"]
+                                expected_head=group["head"], display_edit=presentation)["version"]
         if row["sha256"] != capture["sha256"]:
             raise LedgerBlocked("恢复副本在检查点写入期间变化")
         record = dict(capture, checkpoint=row["version_id"])
@@ -200,7 +226,7 @@ class Recovery:
             group.update(status="archive_failed", error=str(exc))
             self._save(group)
             raise
-        if any(changes(group["before"], group["after"])):
+        if changed(group["before"], group["after"]):
             group.update(status="recorded", version=group["after"]["checkpoint"])
         else:
             group.update(status="unchanged")
@@ -213,6 +239,26 @@ class Recovery:
             if group_id and group_id != group.get("id"):
                 return read_json(self._file(UUID(group_id).hex + ".json"))
             return group
+
+    def display_status(self, since):
+        with self.store._locked() as project:
+            doc = self._host({})
+            data = {"document": doc[2], "registered": False, "enabled": recovery_enabled()}
+            path = Path(doc[2]).resolve()
+            if path.is_relative_to(self.store.root):
+                row = self.store._registered(project["models"], path.relative_to(self.store.root).as_posix())
+                if row:
+                    data.update(registered=True, **self._ledger(row["model_id"]).display_summary(since))
+            return self.checked_status(data)
+
+    def checked_status(self, data):
+        group = self._current()
+        data["workspace_group"] = {k: group[k] for k in
+                                   ("id", "status", "owner", "version", "error", "doc") if k in group}
+        if group.get("status") in ("archive_failed", "interrupted", "pending") or group.get("error"):
+            for field in ("review_required", "display_only", "review_scope"):
+                data.pop(field, None)
+        return data
 
     def finish(self, *, confirm=None, park=None, idle=False, own=False):
         with self.store._locked():
@@ -239,11 +285,16 @@ class Recovery:
             self._use_legacy_fingerprints(group, reason)
         edit = group["edits"][-1]
         layers, shared = changes(edit["before"], after)
+        edit.pop("display_only", None)
+        edit.pop("more_hidden", None)
         edit.update(after=after["file"], layers=layers, shared=shared)
         before = edit["before"]
         increased = [k for k, count in after.get("hidden", {}).items()
                      if count > before.get("hidden", {}).get(k, 0)]
-        if increased:
+        if (display_only(before, after) and not shared and edit.get("result") == "ok"
+                and not any(ARCHIVE.search(name) for name in layers)):
+            edit["display_only"] = True
+        elif increased:
             edit["more_hidden"] = (sorted(after["layers"][key]["full_path"] for key in increased)
                                    if "algorithm" in after else increased)
         group.update(after=after, deadline=time() + self.idle, status="pending")
@@ -315,7 +366,7 @@ class Recovery:
             before = self._snapshot(doc, legacy=True) if fallback else self._snapshot(doc)
             fallback = before.get("layer_index_error") or fallback
             if group and (group["model"] != model or group["after"].get("algorithm") != before.get("algorithm")
-                          or any(changes(group["after"], before))):
+                          or changed(group["after"], before)):
                 # Do not attribute intervening manual edits to the previous group.
                 self._settle(group)
                 group = None
@@ -373,6 +424,8 @@ class Recovery:
                     self._settle(group)
             except Exception as exc:
                 return response, dict(report, status="archive_failed", error=str(exc))
+            if edit.get("display_only"):
+                report.update(display_only=True, review_required=False)
             return response, dict(report, status=group["status"], version=group.get("version"),
                                   checkpoint=group["after"]["checkpoint"],
-                                  layers=edit["layers"], shared=edit["shared"])
+                                  layers=[] if edit.get("display_only") else edit["layers"], shared=edit["shared"])

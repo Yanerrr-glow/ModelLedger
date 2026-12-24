@@ -17,7 +17,8 @@ READ = {"get_commands", "get_context", "get_selection", "get_viewport_image", "l
         "g1_describe_component", "g1_get_canvas_graph", "g1_search_components"}
 EXTRA = [
     {"name": "ledger_status", "description": "查询本工作空间最近一组或指定组的恢复点与存档结果",
-     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}},
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"},
+         "since": {"type": "string", "description": "上次已核对的版本号。review_required=false 时仅显隐或排序，无需再查图层差异。"}}}},
     {"name": "ledger_finish", "description": "结算检查点或重试存档。仅在人工确认中断现场后传 confirm 组 ID 重新捕获。",
      "inputSchema": {"type": "object", "properties": {"confirm": {"type": "string"},
          "park": {"type": "string", "description": "经人工核对后搁置失败组，保留副本，不再自动提交。传组 ID。"}}}},
@@ -82,6 +83,9 @@ class Server:
         args = params.get("arguments") or {}
         note = args.pop(NOTE, None)  # never forwarded to Rhino
         if name in ("ledger_status", "ledger_finish"):
+            if name == "ledger_status" and args.get("since") and not args.get("id"):
+                data = self.guard.display_status(args["since"])
+                return dict(reply, result={"content": [content(data)]})
             data = (self.guard.status(args.get("id")) if name == "ledger_status"
                     else self.guard.finish(confirm=args.get("confirm"), park=args.get("park")))
             return dict(reply, result={"content": [content(data)]})

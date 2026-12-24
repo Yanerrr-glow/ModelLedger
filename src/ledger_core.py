@@ -413,7 +413,7 @@ class Ledger:
                                 f'或直接从检查点提交。如要放弃这些编辑，请从更早的节点继续')
 
     def checkpoint(self, path, owner, request_id, message, *, source="agent-backup",
-                   session=None, expected_head=None, draft=None, expected_digest=None):
+                   session=None, expected_head=None, draft=None, expected_digest=None, display_edit=False):
         self._require_request(request_id)
         path = Path(path).resolve()
         if source not in {"manual-save", "agent", "agent-backup", "restore-backup", "switch-backup"}:
@@ -463,6 +463,8 @@ class Ledger:
                            request_id=request_id, checkout_id=None)
                 if source == "agent":
                     row["disk_stamp"] = state["watch_baseline"]
+                    if display_edit:
+                        row["display_parent"] = state["head"]
                 with candidate.open("rb+") as stream:
                     os.fsync(stream.fileno())
                 candidate.rename(target)
@@ -470,6 +472,115 @@ class Ledger:
                 state["versions"][key] = row
                 self._save_with_file(state, target, "versions", key)
                 return {"version": self._public(row, "snapshot"), "replayed": False}
+
+    def fold_display(self, key, evidence, protected):
+        """Called under the workspace lock. Never retarget a published ID to new bytes."""
+        with self._locked():
+            self._recover_publish(required=True)
+            state = self._read()
+            rows = state["versions"]
+            row = rows.get(key)
+            if (not row or row.get("source") != "manual-save" or state["checkouts"]
+                    or row.get("expired") or row.get("display_proof")):
+                return
+            parent = rows.get(row["parent_id"])
+            if not parent or parent.get("expired"):
+                return
+            for node in (parent, row):
+                if node["sha256"] not in evidence:
+                    return
+                self._version_path(node)
+            before, after = (evidence[node["sha256"]] for node in (parent, row))
+            if not all(p.get(k) for p in (before, after) for k in ("model", "view", "document")):
+                return
+            row["display_proof"] = after
+            if (before["model"] != after["model"] or before["document"] != after["document"]
+                    or before["view"] == after["view"]):
+                self._save(state)
+                return
+            row["display_parent"] = parent["version_id"]
+            row["display_origin"] = before["view"]
+            row["display_count"] = 1
+            if not row.get("edited_at"):
+                row.setdefault("original_message", row["message"])
+                row["message"] = "图层显隐或排序"
+            def disposable(node, child):
+                vid = node["version_id"]
+                return (node.get("source") == "manual-save" and node.get("kind") == "checkpoint"
+                        and node.get("display_parent") == node["parent_id"]
+                        and node.get("display_origin") and not node.get("expired")
+                        and not any(node.get(f) for f in ("pinned", "edited_at", "branch_label", "absorbed_by"))
+                        and vid not in protected and not any(v[2] == vid for v in state.get("reused", {}).values())
+                        and all(r is child for r in rows.values() if r["parent_id"] == vid)
+                        and not any(r is not node and r["snapshot"] == node["snapshot"] for r in rows.values()))
+            if (state["head"] != key or not disposable(row, None) or not disposable(parent, row)
+                    or parent.get("display_proof") != before):
+                self._save(state)
+                return
+            # The classifier can lag several saves behind the watcher.
+            remove = []
+            base, child = parent, row
+            while disposable(base, child):
+                predecessor = rows.get(base["parent_id"])
+                if not predecessor or predecessor.get("expired") or predecessor in remove:
+                    break
+                self._version_path(predecessor)
+                remove.append(base)
+                row["display_count"] += base["display_count"]
+                row["display_origin"] = base["display_origin"]
+                child, base = base, predecessor
+            if not remove:
+                self._save(state)
+                return
+            row["display_parent"] = row["parent_id"] = base["version_id"]
+            if after["view"] == row["display_origin"]:
+                state["head"] = base["version_id"]
+                remove.append(row)
+            for old in remove:
+                vid = old["version_id"]
+                state.setdefault("tombstones", {})[vid] = base["version_id"]
+                state.setdefault("folded_requests", {})[old["request_id"]] = vid
+                del rows[vid]
+            self._save(state)
+            # New graph is durable. A crash here leaves an orphan, never a dangling node.
+            for old in remove:
+                try:
+                    self._repo_path(old["snapshot"], "snapshots").unlink(missing_ok=True)
+                except OSError:
+                    logging.warning("无法清理已合并的显示快照 %s", old["version_id"])
+
+    def display_summary(self, since=None):
+        """Only certify a contiguous path of proven display edits to the current HEAD."""
+        with self._locked():
+            if self._recover_publish(required=False):
+                return {"head": self._read()["head"]}
+            state = self._read()
+        return self._display_summary(state, since)
+
+    @staticmethod
+    def _display_summary(state, since=None):
+        rows, head = state["versions"], state["head"]
+        summary = {"head": head}
+        if state["checkouts"]:
+            return summary
+        key, seen, count = head, set(), 0
+        folded = state.get("tombstones", {})
+        start = folded.get(since, since) if isinstance(since, str) else None
+        while key in rows and key not in seen and key != start:
+            row = rows[key]
+            if (row.get("expired") or not row.get("display_parent")
+                    or row["display_parent"] != row["parent_id"]):
+                break
+            seen.add(key)
+            count += row.get("display_count", 1)
+            key = row["parent_id"]
+        if key not in rows or rows[key].get("expired") or key in seen:
+            return summary
+        if count:
+            summary.update(display_only_since=key, display_saves=count)
+        if since and since != head and key == start and (count or since in folded):
+            summary.update(display_only=True, review_required=False, review_scope="checkpoint_history")
+        return summary
 
     def promote(self, key, owner, message):
         with self._locked():
@@ -519,6 +630,8 @@ class Ledger:
                     raise LedgerError("说明和标签须为文本")
             if "message" in changes:
                 row.setdefault("original_message", row["message"])
+            if changes.get("parent_id", row["parent_id"]) != row["parent_id"]:
+                row.pop("display_parent", None)
             row.update(changes, edited_at=timestamp(), edited_by=owner)
             self._save(state)
 
@@ -801,6 +914,8 @@ class Ledger:
                   "checkouts": [self._public(row, "work_copy") for row in state["checkouts"].values()]}
         if warning:
             status["recovery_warning"] = warning
+        else:
+            status.update(self._display_summary(state))
         if "name" in state:
             status["name"] = state["name"]
         return status
@@ -904,6 +1019,8 @@ class Ledger:
             raise LedgerError("操作必须提供 request_id")
 
     def _replay(self, state, owner, checkout_id, request_id, message, **binding):
+        if request_id in state.get("folded_requests", {}):
+            raise LedgerConflict("该保存请求已合并到图层显示历史，不能重复发布")
         if "source" in binding:
             binding["source"] = str(binding["source"])
         reused = state.get("reused", {}).get(request_id)

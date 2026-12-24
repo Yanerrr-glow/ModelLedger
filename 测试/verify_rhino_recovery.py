@@ -305,7 +305,7 @@ class TestRecovery(unittest.TestCase):
             reads.append(path)
             return SimpleNamespace(content=Path(path).read_text(), Dispose=lambda: None)
 
-        def fingerprints(model, legacy=False):
+        def fingerprints(model, legacy=False, *, display=False):
             algorithms.append(legacy)
             if legacy:
                 return {"layers": {"A": model.content}, "shared": ""}

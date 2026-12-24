@@ -11,23 +11,22 @@ from uuid import uuid4
 
 if __package__:
     from .rhino_mcp import READ, EXTRA, NOTE, add_note, content
-    from .rhino_recovery import Recovery, HOST, run, recovery_enabled
+    from .rhino_recovery import ARCHIVE, Recovery, HOST, run, recovery_enabled
 else:
     from rhino_mcp import READ, EXTRA, NOTE, add_note, content
-    from rhino_recovery import Recovery, HOST, run, recovery_enabled
+    from rhino_recovery import ARCHIVE, Recovery, HOST, run, recovery_enabled
 
 PASS = READ | {"list_slots", "spawn_slot", "ask_user", "zoom_to_layer", "zoom_to_object",
                "set_selection", "set_camera"}
 POLICY = ("接管开启时 ModelLedger 为已登记模型建立临时检查点，正式提交须用户明确要求。禁止隐藏旧图层或对象来备份版本。"
-          "替换前核实范围，保留无关对象。正常显隐请单独操作。")
+          "替换前核实范围，保留无关对象。正常显隐请单独操作。"
+          "ledger_status 的 since 传上次核对版本，review_required=false 时免查该段检查点差异。")
 HIDE = re.compile(r"\b(?:IsVisible|Visible)\s*=\s*(?:false|0)\b|"
                   r"\b(?:Hide(?:Objects?|Layer)?|SetPersistentVisibility|LayerVisible|"
                   r"SetVisible)\s*\([^)\n]*(?:false|0)\b|\bHide(?:Objects?|Layer)?\s*\("
                   r"|(?:^|[\s\"'])[-_]*Hide\b|[-_]*Layer\s+[-_]*Off\b", re.I)
 CREATE = re.compile(r"\.(?:Add\w*|Duplicate\w*|Copy\w*|Replace|ModifyAttributes)\s*\("
                     r"|\b(?:AddLayer|CopyObjects?|AddMesh|Bake|Import)\b", re.I)
-ARCHIVE = re.compile(r"备份|旧版|历史版本|存档|保留旧|旧方案|\bbackup\b|"
-                     r"(?:^|[\W_])(?:backup|archive|old|v\d+)(?:[\W_]|$)", re.I)
 
 
 def check_script(name, args):
@@ -142,8 +141,9 @@ class Router:
                     rel = Path(doc[2]).resolve().relative_to(root).as_posix()
                     row = guard.store._registered(project["models"], rel)
                     data["registered"] = bool(row)
-                    if row:
-                        data["head"] = guard._ledger(row["model_id"]).status()["head"]
+                    if row and name == "ledger_status" and not args.get("id"):
+                        data.update(guard._ledger(row["model_id"]).display_summary(args.get("since")))
+                        return dict(base, result={"content": [content(guard.checked_status(data))]})
                 if name == "ledger_finish":
                     group = guard.finish(confirm=args.get("confirm"), park=args.get("park"))
                 else:

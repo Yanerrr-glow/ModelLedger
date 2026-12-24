@@ -3,6 +3,10 @@
 import base64
 import hashlib
 import json
+import re
+
+ARCHIVE = re.compile(r"备份|旧版|历史版本|存档|保留旧|旧方案|\bbackup\b|"
+                     r"(?:^|[\W_])(?:backup|archive|old|v\d+)(?:[\W_]|$)", re.I)
 
 
 LAYER_INDEX_ALGORITHM = 2
@@ -137,7 +141,7 @@ def attributes_archive(attrs, ids, options):
     return [archive_json(copy, options), links]
 
 
-def layer_fingerprints(model, diagnostics=None, legacy=False):
+def layer_fingerprints(model, diagnostics=None, legacy=False, *, display=False):
     import Rhino
     import System
 
@@ -153,6 +157,8 @@ def layer_fingerprints(model, diagnostics=None, legacy=False):
         raise ValueError("图层 GUID 或索引缺失或重复")
     ids = None if legacy else resource_ids(model)
     rows = {}
+    normalized = {}
+    presentation = []
     for layer in model_layers:
         key = keys[layer.Index]
         serialized = layer.ToJSON(options)
@@ -171,6 +177,15 @@ def layer_fingerprints(model, diagnostics=None, legacy=False):
             detached.Index = 0
             detached.RenderMaterialIndex = detached.LinetypeIndex = -1
             properties = fingerprint_digest([archive_json(detached, options), links])
+            if display:
+                # File3dm serializes the layer panel order as table order. Ignore
+                # only global visibility on the detached copy, never object flags.
+                presentation.append((key, bool(layer.IsVisible), bool(layer.GetPersistentVisibility())))
+                if not ARCHIVE.search(layer.FullPath):
+                    detached.IsVisible = True
+                    detached.UnsetPersistentVisibility()
+                normalized[key] = fingerprint_digest([archive_json(detached, options), links,
+                                                       layer.Name, str(layer.ParentLayerId)])
         finally:
             detached.Dispose()
         rows[key] = {"name": layer.Name, "full_path": layer.FullPath,
@@ -229,4 +244,9 @@ def layer_fingerprints(model, diagnostics=None, legacy=False):
     shared = {"units_and_tolerances": fingerprint_digest(units),
               "document_strings": fingerprint_digest(strings)}
     shared.update({name: fingerprint_digest(values) for name, values in tables.items()})
-    return {"algorithm": LAYER_INDEX_ALGORITHM, "layers": rows, "shared": shared, "hidden": hidden}
+    result = {"algorithm": LAYER_INDEX_ALGORITHM, "layers": rows, "shared": shared, "hidden": hidden}
+    if display:
+        result["display"] = dict(model=fingerprint_digest([normalized, contents, shared]),
+                                 view=fingerprint_digest(presentation),
+                                 order=fingerprint_digest([item[0] for item in presentation]))
+    return result

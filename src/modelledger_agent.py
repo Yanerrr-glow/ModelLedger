@@ -70,7 +70,8 @@ class AgentWorkspace(WorkspaceStore):
             checkouts = []
             for model_id, model in sorted(project["models"].items()):
                 state = self._ledger(model_id).status()
-                models.append({**model, "head_version": state["head"]})
+                display = {k: state[k] for k in ("display_only_since", "display_saves") if k in state}
+                models.append({**model, "head_version": state["head"], **display})
                 checkouts.extend({**row, "model_id": model_id, "rel_path": model["rel_path"]}
                                  for row in state["checkouts"])
             issues = self._issue_page(offset, limit, True)

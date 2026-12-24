@@ -167,6 +167,12 @@ def workbench_diff(old, new, selector, *, report_invalid_layer=False):
 
 def run_request(request):
     action = request["action"]
+    if action == "display_proof":
+        with read_model(request["snapshot"]) as model:
+            proof = layer_fingerprints(model, display=True)["display"]
+            # Unknown plug-in archives must never authorize removal of a snapshot.
+            proof["document"] = fingerprint_digest(document_state(model))
+            return proof
     if action == "health":
         doc = Rhino.RhinoDoc.ActiveDoc
         return {"version": str(Rhino.RhinoApp.Version), "active_document": (doc.Path or None) if doc else None,
